@@ -32,6 +32,7 @@ from telegram.ext import (
 
 from bot import llm
 from bot import secretary as S
+from bot import zoom
 from bot import secretary_db as sdb
 from bot.config import (
     ADMIN_CHAT_ID,
@@ -262,6 +263,8 @@ async def refresh_day(day: dt.date, until_msk: dt.time | None) -> tuple[list, li
     by_index = {i: r for i, r in enumerate(rows)}
 
     transcripts = await asyncio.to_thread(google.transcripts, day)
+    # Zoom: облачные расшифровки за тот же день (если ключи заданы). Телемост остаётся для старых записей.
+    transcripts = sorted(transcripts + await asyncio.to_thread(zoom.transcripts, day), key=lambda t: t.start_th)
     for idx, pieces in S.assign_transcripts(slots, transcripts).items():
         slot = by_index[idx]
         for piece in pieces:
