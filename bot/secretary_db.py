@@ -78,6 +78,10 @@ CREATE TABLE IF NOT EXISTS sec_aliases (
     part_row INTEGER,
     nick TEXT
 );
+CREATE TABLE IF NOT EXISTS sec_diag_seen (
+    key TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sec_speakers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     label_norm TEXT NOT NULL UNIQUE,
@@ -416,3 +420,20 @@ def set_speaker(speaker_id: int, **fields) -> None:
     cols = ", ".join(f"{k} = ?" for k in fields)
     with get_conn() as conn:
         conn.execute(f"UPDATE sec_speakers SET {cols} WHERE id = ?", (*fields.values(), speaker_id))
+
+
+# --- диагностики (новички) ---
+
+def diag_seen(key: str) -> bool:
+    with get_conn() as conn:
+        return conn.execute("SELECT 1 FROM sec_diag_seen WHERE key = ?", (key,)).fetchone() is not None
+
+
+def mark_diag(keys) -> None:
+    with get_conn() as conn:
+        conn.executemany("INSERT OR IGNORE INTO sec_diag_seen (key, created_at) VALUES (?, ?)", [(k, now()) for k in keys])
+
+
+def diag_count() -> int:
+    with get_conn() as conn:
+        return conn.execute("SELECT COUNT(*) FROM sec_diag_seen").fetchone()[0]

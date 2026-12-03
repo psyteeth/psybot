@@ -33,6 +33,7 @@ from telegram.ext import (
 from bot import llm
 from bot import secretary as S
 from bot import zoom
+from bot import diagnostics as D
 from bot import secretary_db as sdb
 from bot.config import (
     ADMIN_CHAT_ID,
@@ -204,6 +205,31 @@ class SecretaryGoogle:
             ws.add_rows(need - ws.row_count + 50)
         ws.update(range_name=f"A{start}", values=out, value_input_option="USER_ENTERED")
         return len(out)
+
+
+    def diagnostics_values(self) -> list[list[str]]:
+        sh = self.client.open_by_key(D.DIAG_SPREADSHEET_ID)
+        ws = next(w for w in sh.worksheets() if w.id == D.DIAG_SHEET_GID)
+        return ws.get_all_values()
+
+    def apply_onboarding(self, plan: "D.Plan") -> None:
+        """Пишет то, что решил diagnostics.plan: строку «Участников», новую карточку или
+        пустые/«уточнить» ячейки существующей карточки."""
+        if plan.participant_row:
+            self.append_rows(S.TAB_PARTICIPANTS, [dict(plan.participant_row)])
+            self._tab_cache.pop(S.TAB_PARTICIPANTS, None)
+        if plan.card_new:
+            ws = self._participants_book().worksheet(S.TAB_CARDS)
+            header = [h.strip() for h in ws.row_values(1)]
+            self.append_rows(S.TAB_CARDS, [D.card_row_full(header, plan.card_new)])
+        elif plan.card_fill and plan.card_row:
+            ws = self._participants_book().worksheet(S.TAB_CARDS)
+            header = [h.strip() for h in ws.row_values(1)]
+            ws.batch_update([
+                {"range": gspread.utils.rowcol_to_a1(plan.card_row, header.index(k) + 1), "values": [[S.sanitize_cell(v)]]}
+                for k, v in plan.card_fill.items()
+            ], value_input_option="RAW")
+        self._tab_cache.pop(S.TAB_CARDS, None)
 
 
 google = SecretaryGoogle()
@@ -1069,12 +1095,72 @@ async def admin_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             await _route_inbox(bot, dt.date.fromisoformat(day_rec["day"]), msg.message_id, text)
             raise ApplicationHandlerStop
         return
+    diag = D.parse_analyzer(text) if reply is None else None
+    if diag and not sdb.diag_seen(diag.key):
+        try:
+            async with _lock:
+                await onboard(bot, diag, "Анализатор")
+        except Exception:  # noqa: BLE001
+            logger.exception("Секретарь: не смог завести диагностику из Анализатора")
+            await _send(bot, "Не смог записать диагностику в таблицу — посмотри лог.")
     if getattr(msg, "forward_origin", None) is not None or S.has_ready_block(text):
         day = _latest_day()
         if day is None:
             return  # секретарь ещё ни разу не запускался — пусть обрабатывает бот как обычно
         await _route_inbox(bot, day, msg.message_id, text)
         raise ApplicationHandlerStop
+
+
+# ================================================================ новички после диагностики
+
+async def onboard(bot, d: "D.Diagnosis", source: str) -> str:
+    """Одна диагностика → записи в таблицу + короткий отчёт Антону. Возвращает отчёт."""
+    participants = S.parse_participants(await asyncio.to_thread(google.tab_values, S.TAB_PARTICIPANTS))
+    cards = await asyncio.to_thread(google.cards)
+    plan = D.plan(d, participants, cards)
+    if plan.unknown_person:
+        text = (f"🦷 Диагностика ({source}): «{plan.who_label}», зуб {d.tooth} — ника нет и в «Участниках» не нашёл. "
+                "Не завожу. Перешли сообщение Анализатора с @ником — заведу.")
+    else:
+        await asyncio.to_thread(google.apply_onboarding, plan)
+        parts = []
+        if plan.participant_row:
+            parts.append("завёл в «Участники» (после_диагностики, на сайт)")
+        else:
+            parts.append("уже в «Участниках», статус не трогаю")
+        if plan.card_new:
+            parts.append("новая карточка зуба")
+        elif plan.card_fill:
+            parts.append("в карточке дописал: " + ", ".join(plan.card_fill))
+        else:
+            parts.append("карточка зуба уже заполнена")
+        text = f"🦷 Диагностика ({source}): {plan.who_label}, зуб {d.tooth} — " + "; ".join(parts) + "."
+    sdb.mark_diag([d.key])
+    await _send(bot, text)
+    logger.info("Секретарь: диагностика обработана (%s, новый=%s)", source, bool(plan.participant_row))
+    return text
+
+
+async def diagnostics_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Раз в час: новые строки таблицы диагностик. Первый запуск запоминает всё, что было до
+    сегодняшнего дня, — старые диагностики заново не заводим."""
+    try:
+        rows = D.from_sheet(await asyncio.to_thread(google.diagnostics_values))
+    except Exception:  # noqa: BLE001
+        logger.exception("Секретарь: не прочитал таблицу диагностик")
+        return
+    if sdb.diag_count() == 0:
+        today = S.today_th()
+        old = [d.key for d in rows if (t := D.sheet_time(d.when)) is None or t.date() < today]
+        sdb.mark_diag(old)
+    for d in rows:
+        if sdb.diag_seen(d.key):
+            continue
+        try:
+            async with _lock:
+                await onboard(context.bot, d, "таблица диагностик")
+        except Exception:  # noqa: BLE001
+            logger.exception("Секретарь: не смог завести диагностику из таблицы")
 
 
 async def _route_inbox(bot, day: dt.date, msg_id: int, text: str) -> None:
@@ -1182,5 +1268,6 @@ def register(application) -> None:
         )
     jq = application.job_queue
     jq.run_daily(daily_job, time=dt.time(hour=SECRETARY_HOUR_UTC, minute=SECRETARY_MINUTE_UTC, tzinfo=dt.timezone.utc), name="secretary_daily")
+    jq.run_repeating(diagnostics_job, interval=3600, first=120, name="secretary_diagnostics")
     jq.run_daily(morning_job, time=dt.time(hour=SECRETARY_MORNING_HOUR_UTC, minute=0, tzinfo=dt.timezone.utc), name="secretary_morning")
     logger.info("Секретарь созвонов включён: %02d:%02d UTC", SECRETARY_HOUR_UTC, SECRETARY_MINUTE_UTC)
