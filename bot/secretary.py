@@ -505,7 +505,7 @@ class TranscriptPiece:
 
 def assign_transcripts(
     slots: list[Slot], transcripts: list[Transcript], tolerance_min: int = 5, drift_min: int = 30,
-    who_of=None,
+    who_of=None, staff=None,
 ) -> dict[int, list[TranscriptPiece]]:
     """Индекс слота → куски расшифровок. Три прохода:
     1) переименованный файл («Янка Хэппиэндово», «Гульгназ боль») — к участнику по имени в названии
@@ -518,19 +518,17 @@ def assign_transcripts(
     Слот, получивший запись по имени, во 2–3 проходах уже не участвует.
     0) Запись Zoom с подписями говорящих: who_of(индекс слота, подпись) → это он. Если узнан хоть
        один участник дня — запись делится по говорящим (split_by_speakers) и дальше не идёт: одна
-       общая запись на несколько человек без названия и без привязки к расписанию."""
+       общая запись на несколько человек без названия и без привязки к расписанию. Ведущий —
+       тот, у кого больше всех реплик; неузнанные голоса сопоставляются со свободными слотами
+       эфиров в окне записи по порядку (speaker_plan)."""
     tol = timedelta(minutes=tolerance_min)
     out: dict[int, list[TranscriptPiece]] = {}
     rest = []
     by_speaker = []
     for tr in transcripts:
-        counts = speaker_counts(tr.text) if who_of else {}
-        who = {}
-        for i, s in enumerate(slots):
-            if counts and i not in out and s.day == tr.start_th.date():
-                names = {sp for sp in counts if who_of(i, sp)}
-                if names:
-                    who[i] = names
+        if not who_of:
+            break
+        who = speaker_plan(tr, slots, who_of, staff, taken=set(out), tol=tol).who
         if who:
             pieces = split_by_speakers(tr.text, who)
             for i, piece in pieces.items():
@@ -630,6 +628,59 @@ def split_by_speakers(text: str, who: dict[int, set[str]]) -> dict[int, str]:
         bounds.append(last + 1 + gap // 2 if gap >= 0 else nxt_first)
     bounds.append(len(lines))
     return {slot: "\n".join(lines[bounds[n]:bounds[n + 1]]) for n, (_, _, slot) in enumerate(spans)}
+
+
+SPEAKER_MIN_LINES = 8  # меньше реплик — случайный голос (кашлянул, «да-да»), не участник
+
+
+@dataclass
+class SpeakerPlan:
+    host: str = ""
+    who: dict = field(default_factory=dict)  # слот → его подписи (узнанные + сопоставленные по порядку)
+    unknown: list = field(default_factory=list)  # подписи, которых не удалось сопоставить
+
+
+def speaker_plan(
+    tr: Transcript, slots: list[Slot], who_of, staff=None, taken: set | None = None,
+    tol: timedelta = timedelta(minutes=5),
+) -> SpeakerPlan:
+    """Кто есть кто в записи Zoom.
+    - ведущий — подпись с наибольшим числом реплик (и все, кого владелец пометил тренером);
+    - участник — who_of(слот, подпись): имя/ник/персонаж или ответ владельца на кнопку;
+    - остальные голоса (от SPEAKER_MIN_LINES реплик) по порядку первой реплики сопоставляются со
+      свободными слотами эфиров, чьи 15 минут попадают в запись, тоже по порядку — если их
+      поровну. Иначе они в unknown (бот спросит)."""
+    counts = speaker_counts(tr.text)
+    plan = SpeakerPlan()
+    if not counts:
+        return plan
+    taken = taken or set()
+    plan.host = max(counts, key=lambda sp: counts[sp])
+    day_slots = [i for i, s in enumerate(slots) if i not in taken and s.day == tr.start_th.date()]
+    for i in day_slots:
+        names = {sp for sp in counts if sp != plan.host and who_of(i, sp)}
+        if names:
+            plan.who[i] = names
+    matched = set().union(*plan.who.values()) if plan.who else set()
+    lines = tr.text.splitlines()
+    first = {}
+    for k, line in enumerate(lines):
+        sp = speaker_of_line(line)
+        if sp and sp not in first:
+            first[sp] = k
+    rest = sorted(
+        (sp for sp, n in counts.items()
+         if sp != plan.host and sp not in matched and n >= SPEAKER_MIN_LINES and not (staff and staff(sp))),
+        key=lambda sp: first[sp],
+    )
+    free = [i for i in day_slots if i not in plan.who and _covers(tr, slots[i], tol)]
+    free.sort(key=lambda i: slots[i].start_th)
+    if rest and len(rest) == len(free):
+        for sp, i in zip(rest, free):
+            plan.who[i] = {sp}
+    else:
+        plan.unknown = rest
+    return plan
 
 
 def speaker_matches(speaker: str, names: list[str], nick: str = "") -> bool:

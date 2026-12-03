@@ -101,3 +101,40 @@ class SpeakerSplitTests(unittest.TestCase):
         tr = S.Transcript("Zoom 03.12 12-00", datetime(2026, 12, 3, 12, 0), 900, SHARED)
         out = S.assign_transcripts(slots, [tr], who_of=lambda i, sp: False)
         self.assertEqual(out[0][0].text, SHARED)
+
+
+def _rec(lines):
+    return "\n".join(f"[12:{k // 60:02d}:{k % 60:02d}] {sp}: реплика {k}" for k, sp in enumerate(lines))
+
+
+class SpeakerPlanTests(unittest.TestCase):
+    def setUp(self):
+        d = date(2026, 12, 3)
+        # 08:00 / 08:15 МСК = 12:00 / 12:15 Таиланд; 10:15 — другой созвон, вне записи
+        self.slots = [S.Slot(d, datetime(2026, 12, 3, 8, 0).time(), "Глафира"),
+                      S.Slot(d, datetime(2026, 12, 3, 8, 15).time(), "Матильда"),
+                      S.Slot(d, datetime(2026, 12, 3, 10, 15).time(), "Петя")]
+        seq = ["Хост"] * 3 + ["Глаша К"] * 10 + ["Хост"] * 4 + ["Телефон 7"] * 10 + ["Хост"] * 3 + ["Кто-то"] * 2
+        self.tr = S.Transcript("Zoom 03.12 12-00", datetime(2026, 12, 3, 12, 0), 1800, _rec(seq))
+        self.who = lambda i, sp: S.speaker_matches(sp, [self.slots[i].name])
+
+    def test_host_is_most_lines_and_unknown_paired_by_order(self):
+        plan = S.speaker_plan(self.tr, self.slots, self.who)
+        self.assertEqual(plan.host, "Хост")
+        self.assertEqual(plan.who, {0: {"Глаша К"}, 1: {"Телефон 7"}})
+        self.assertEqual(plan.unknown, [])
+
+    def test_unknown_when_counts_differ(self):
+        slots = self.slots[:1]  # свободного слота для второго голоса нет
+        plan = S.speaker_plan(self.tr, slots, lambda i, sp: S.speaker_matches(sp, [slots[i].name]))
+        self.assertEqual(plan.unknown, ["Телефон 7"])
+
+    def test_staff_never_paired(self):
+        plan = S.speaker_plan(self.tr, self.slots, self.who, staff=lambda sp: sp == "Телефон 7")
+        self.assertEqual(plan.who, {0: {"Глаша К"}})
+        self.assertEqual(plan.unknown, [])
+
+    def test_assign_uses_plan(self):
+        out = S.assign_transcripts(self.slots, [self.tr], who_of=self.who)
+        self.assertEqual(set(out), {0, 1})
+        self.assertIn("Телефон 7", out[1][0].text)

@@ -266,7 +266,7 @@ async def refresh_day(day: dt.date, until_msk: dt.time | None) -> tuple[list, li
     # Zoom: облачные расшифровки за тот же день (если ключи заданы). Телемост остаётся для старых записей.
     transcripts = sorted(transcripts + await asyncio.to_thread(zoom.transcripts, day), key=lambda t: t.start_th)
     who_of = _speaker_matcher(slots, by_index, participants)
-    assigned = S.assign_transcripts(slots, transcripts, who_of=who_of)
+    assigned = S.assign_transcripts(slots, transcripts, who_of=who_of, staff=_speaker_staff)
     got = {}  # файл записи → слоты, которым достался кусок
     for idx, pieces in assigned.items():
         slot = by_index[idx]
@@ -295,9 +295,6 @@ async def refresh_day(day: dt.date, until_msk: dt.time | None) -> tuple[list, li
     return rows, participants
 
 
-SPEAKER_MIN_LINES = 8  # меньше реплик — случайный голос, не спрашиваем
-
-
 def _speaker_matcher(slots: list[S.Slot], by_index: dict, participants: list[S.Participant]):
     """(индекс слота, подпись Zoom) → это участник этого слота. Сначала то, что владелец уже
     сказал кнопкой, потом похожесть подписи на имя из эфиров, имя/ник/персонажа из «Участников»."""
@@ -318,20 +315,18 @@ def _speaker_matcher(slots: list[S.Slot], by_index: dict, participants: list[S.P
     return who_of
 
 
+def _speaker_staff(speaker: str) -> bool:
+    rec = sdb.get_speaker(S.norm(speaker))
+    return bool(rec and rec["kind"] in ("trainer", "ignore"))
+
+
 def _note_unknown_speakers(dkey: str, transcripts: list[S.Transcript], slots: list[S.Slot], who_of) -> None:
     for tr in transcripts:
-        counts = S.speaker_counts(tr.text)
-        if not counts:
-            continue
-        for sp, n in counts.items():
-            if n < SPEAKER_MIN_LINES:
-                continue
+        for sp in S.speaker_plan(tr, slots, who_of, _speaker_staff).unknown:
             rec = sdb.get_speaker(S.norm(sp))
             if rec and rec["kind"] != "pending":
                 continue
-            if any(who_of(i, sp) for i, s in enumerate(slots) if s.day == tr.start_th.date()):
-                continue
-            sdb.note_unknown_speaker(S.norm(sp), sp, dkey, n)
+            sdb.note_unknown_speaker(S.norm(sp), sp, dkey, S.speaker_counts(tr.text)[sp])
 
 
 async def _ask_speakers(bot, day: dt.date) -> None:
