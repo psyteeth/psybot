@@ -265,12 +265,22 @@ async def refresh_day(day: dt.date, until_msk: dt.time | None) -> tuple[list, li
     transcripts = await asyncio.to_thread(google.transcripts, day)
     # Zoom: облачные расшифровки за тот же день (если ключи заданы). Телемост остаётся для старых записей.
     transcripts = sorted(transcripts + await asyncio.to_thread(zoom.transcripts, day), key=lambda t: t.start_th)
-    for idx, pieces in S.assign_transcripts(slots, transcripts).items():
+    who_of = _speaker_matcher(slots, by_index, participants)
+    assigned = S.assign_transcripts(slots, transcripts, who_of=who_of)
+    got = {}  # файл записи → слоты, которым достался кусок
+    for idx, pieces in assigned.items():
         slot = by_index[idx]
         for piece in pieces:
+            got.setdefault(piece.transcript.file, set()).add(slot["id"])
             meta = {"shared_with": [f"{o.name} {o.hhmm}" for o in piece.shared_with], "file_start": piece.transcript.start_th.isoformat()}
-            if sdb.add_material(slot["id"], "запись", piece.transcript.file, piece.text, meta):
+            if slot["status"] not in sdb.FINAL_STATUSES and sdb.put_material(slot["id"], "запись", piece.transcript.file, piece.text, meta):
                 _mark_new_material(slot["id"])
+    # Запись переделили (узнали говорящего) — у слотов, которым она больше не досталась, старый кусок убираем.
+    for tr in transcripts:
+        for r in rows:
+            if r["id"] not in got.get(tr.file, set()) and r["status"] not in sdb.FINAL_STATUSES:
+                sdb.drop_material(r["id"], "запись", tr.file)
+    _note_unknown_speakers(dkey, transcripts, slots, who_of)
 
     known = {S.norm(p.nick).lstrip("@") for p in participants if p.nick}
     rows = [sdb.get_slot(i) for i in ids]
@@ -283,6 +293,57 @@ async def refresh_day(day: dt.date, until_msk: dt.time | None) -> tuple[list, li
     rows = [sdb.get_slot(i) for i in ids]
     logger.info("Секретарь %s: слотов %d, расшифровок %d", dkey, len(rows), len(transcripts))
     return rows, participants
+
+
+SPEAKER_MIN_LINES = 8  # меньше реплик — случайный голос, не спрашиваем
+
+
+def _speaker_matcher(slots: list[S.Slot], by_index: dict, participants: list[S.Participant]):
+    """(индекс слота, подпись Zoom) → это участник этого слота. Сначала то, что владелец уже
+    сказал кнопкой, потом похожесть подписи на имя из эфиров, имя/ник/персонажа из «Участников»."""
+    def who_of(i: int, speaker: str) -> bool:
+        row = by_index[i]
+        rec = sdb.get_speaker(S.norm(speaker))
+        if rec and rec["kind"] in ("trainer", "ignore"):
+            return False
+        if rec and rec["kind"] == "participant":
+            return bool(
+                (rec["nick"] and rec["nick"] == row["nick"])
+                or (rec["part_row"] and rec["part_row"] == row["part_row"])
+                or (rec["slot_name_norm"] and rec["slot_name_norm"] == S.norm(slots[i].name))
+            )
+        p = _participant_for(row, participants)
+        names = [slots[i].name] + ([p.name, p.fields.get("персонаж", "")] if p else [])
+        return S.speaker_matches(speaker, [n for n in names if n], p.nick if p else "")
+    return who_of
+
+
+def _note_unknown_speakers(dkey: str, transcripts: list[S.Transcript], slots: list[S.Slot], who_of) -> None:
+    for tr in transcripts:
+        counts = S.speaker_counts(tr.text)
+        if not counts:
+            continue
+        for sp, n in counts.items():
+            if n < SPEAKER_MIN_LINES:
+                continue
+            rec = sdb.get_speaker(S.norm(sp))
+            if rec and rec["kind"] != "pending":
+                continue
+            if any(who_of(i, sp) for i, s in enumerate(slots) if s.day == tr.start_th.date()):
+                continue
+            sdb.note_unknown_speaker(S.norm(sp), sp, dkey, n)
+
+
+async def _ask_speakers(bot, day: dt.date) -> None:
+    """Неузнанные голоса записи Zoom — один вопрос на подпись: кто это из созвонов дня."""
+    slots = sdb.slots_of_day(day.isoformat())
+    for rec in sdb.speakers_to_ask(day.isoformat()):
+        buttons = [[(f"{s['name']} {s['time_msk']}", f"sec:spk:{rec['id']}:{s['id']}")] for s in slots
+                   if s["status"] not in sdb.FINAL_STATUSES]
+        buttons.append([("Ведущий / тренер", f"sec:spk:{rec['id']}:t"), ("Не участник", f"sec:spk:{rec['id']}:x")])
+        await _send(bot, f"🎙 В записи Zoom за {day:%d.%m} говорит «{rec['label']}» ({rec['lines']} реплик). Кто это?",
+                    reply_markup=_kb(buttons))
+        sdb.set_speaker(rec["id"], asked=1)
 
 
 def _one_slot_per_person(slots: list) -> list:
@@ -664,6 +725,7 @@ async def run_day(bot, day: dt.date, until_msk: dt.time | None, job_queue=None) 
         if not rows:
             await _send(bot, f"Секретарь: в таблице эфиров на {day:%d.%m} созвонов нет.")
             return
+        await _ask_speakers(bot, day)
         # сначала разбор — чтобы в списке уже стояли отметки 📖
         await process_pending(day, participants)
         rows = [sdb.get_slot(r["id"]) for r in rows]
@@ -824,6 +886,24 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             sdb.update_slot(sid, status="material")
             await process_pending(dt.date.fromisoformat(slot["day"]))
             await send_summary(bot, dt.date.fromisoformat(slot["day"]))
+
+    elif action == "spk":
+        rec = sdb.get_speaker_by_id(int(parts[2]))
+        if rec is None:
+            raise ApplicationHandlerStop
+        day = dt.date.fromisoformat(rec["day"])
+        if parts[3] in ("t", "x"):
+            sdb.set_speaker(rec["id"], kind="trainer" if parts[3] == "t" else "ignore")
+            await query.message.reply_text(f"Запомнил: «{rec['label']}» — {'ведущий' if parts[3] == 't' else 'не участник'}.")
+        else:
+            slot = sdb.get_slot(int(parts[3]))
+            sdb.set_speaker(rec["id"], kind="participant", part_row=slot["part_row"], nick=slot["nick"] or "",
+                            slot_name_norm=S.norm(slot["name"]))
+            await query.message.reply_text(f"Запомнил: «{rec['label']}» в Zoom — это {slot['name']}. Переделяю запись.")
+        async with _lock:
+            _, participants = await refresh_day(day, None)
+            if await process_pending(day, participants):
+                await send_summary(bot, day, participants)
 
     elif action == "inbox":
         iid, sid = int(parts[2]), int(parts[3])

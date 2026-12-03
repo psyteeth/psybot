@@ -504,7 +504,8 @@ class TranscriptPiece:
 
 
 def assign_transcripts(
-    slots: list[Slot], transcripts: list[Transcript], tolerance_min: int = 5, drift_min: int = 30
+    slots: list[Slot], transcripts: list[Transcript], tolerance_min: int = 5, drift_min: int = 30,
+    who_of=None,
 ) -> dict[int, list[TranscriptPiece]]:
     """Индекс слота → куски расшифровок. Три прохода:
     1) переименованный файл («Янка Хэппиэндово», «Гульгназ боль») — к участнику по имени в названии
@@ -514,10 +515,29 @@ def assign_transcripts(
        (Claude делит по смыслу и спрашивает при сомнении);
     3) запись, которая не попала ни в один слот (созвоны съезжают по времени), — к ближайшему по
        началу свободному слоту не дальше drift_min минут, если такой один.
-    Слот, получивший запись по имени, во 2–3 проходах уже не участвует."""
+    Слот, получивший запись по имени, во 2–3 проходах уже не участвует.
+    0) Запись Zoom с подписями говорящих: who_of(индекс слота, подпись) → это он. Если узнан хоть
+       один участник дня — запись делится по говорящим (split_by_speakers) и дальше не идёт: одна
+       общая запись на несколько человек без названия и без привязки к расписанию."""
     tol = timedelta(minutes=tolerance_min)
     out: dict[int, list[TranscriptPiece]] = {}
     rest = []
+    by_speaker = []
+    for tr in transcripts:
+        counts = speaker_counts(tr.text) if who_of else {}
+        who = {}
+        for i, s in enumerate(slots):
+            if counts and i not in out and s.day == tr.start_th.date():
+                names = {sp for sp in counts if who_of(i, sp)}
+                if names:
+                    who[i] = names
+        if who:
+            pieces = split_by_speakers(tr.text, who)
+            for i, piece in pieces.items():
+                others = [slots[j] for j in pieces if j != i]
+                out.setdefault(i, []).append(TranscriptPiece(tr, piece, others))
+            by_speaker.append(tr)
+    transcripts = [tr for tr in transcripts if tr not in by_speaker]
     for tr in transcripts:
         label = tr.label
         by_name = [
@@ -570,6 +590,58 @@ def assign_transcripts(
         if free:
             out[free[0][1]] = [TranscriptPiece(tr, tr.text, [])]
     return out
+
+
+# ---------------------------------------------------------------- говорящие (Zoom)
+
+_SPEAKER_LINE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\]\s+([^:\n]{1,60}):\s")
+
+
+def speaker_of_line(line: str) -> str:
+    m = _SPEAKER_LINE.match(line)
+    return m.group(1).strip() if m else ""
+
+
+def speaker_counts(text: str) -> dict[str, int]:
+    """Подпись говорящего → число реплик (расшифровка Zoom «[ЧЧ:ММ:СС] Имя: реплика»)."""
+    out: dict[str, int] = {}
+    for line in text.splitlines():
+        sp = speaker_of_line(line)
+        if sp:
+            out[sp] = out.get(sp, 0) + 1
+    return out
+
+
+def split_by_speakers(text: str, who: dict[int, set[str]]) -> dict[int, str]:
+    """Общая запись нескольких участников → кусок каждого. who: слот → его подписи в записи.
+    Участники идут по очереди. Реплики ведущего между последней репликой одного и первой
+    следующего делятся пополам: первая половина — итоги предыдущему, вторая — представление
+    следующего. Если участники перемешаны, граница — первая реплика следующего."""
+    lines = text.splitlines()
+    spans = []
+    for slot, names in who.items():
+        idx = [k for k, line in enumerate(lines) if speaker_of_line(line) in names]
+        if idx:
+            spans.append((idx[0], idx[-1], slot))
+    spans.sort()
+    bounds = [0]
+    for (_, last, _), (nxt_first, _, _) in zip(spans, spans[1:]):
+        gap = nxt_first - last - 1
+        bounds.append(last + 1 + gap // 2 if gap >= 0 else nxt_first)
+    bounds.append(len(lines))
+    return {slot: "\n".join(lines[bounds[n]:bounds[n + 1]]) for n, (_, _, slot) in enumerate(spans)}
+
+
+def speaker_matches(speaker: str, names: list[str], nick: str = "") -> bool:
+    """Подпись Zoom («Ксюша К», «krosman_k», «Ксения Кроссман») похожа на имя/ник участника."""
+    toks = _tokens(speaker)
+    if nick and norm(nick).lstrip("@") and norm(nick).lstrip("@") in {norm(t).lstrip("@") for t in toks}:
+        return True
+    for name in names:
+        ntoks = _tokens(name)
+        if ntoks and toks and name_like(toks[0], ntoks[0]):
+            return True
+    return False
 
 
 def _own_files(slots: list[Slot], transcripts: list[Transcript], drift: timedelta) -> dict[int, int]:

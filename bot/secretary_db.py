@@ -78,6 +78,18 @@ CREATE TABLE IF NOT EXISTS sec_aliases (
     part_row INTEGER,
     nick TEXT
 );
+CREATE TABLE IF NOT EXISTS sec_speakers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label_norm TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'pending',
+    part_row INTEGER,
+    nick TEXT,
+    slot_name_norm TEXT,
+    day TEXT,
+    lines INTEGER,
+    asked INTEGER NOT NULL DEFAULT 0
+);
 """
 
 FINAL_STATUSES = ("added", "declined", "no_call", "skipped")
@@ -193,6 +205,26 @@ def add_material(slot_id: int, source: str, ref: str, text: str, meta: Optional[
             (slot_id, source, str(ref), text, json.dumps(meta or {}, ensure_ascii=False), now()),
         )
         return cur.rowcount > 0
+
+
+def put_material(slot_id: int, source: str, ref: str, text: str, meta: Optional[dict] = None) -> bool:
+    """Как add_material, но кусок той же записи с другим текстом заменяется (запись Zoom
+    переделили по говорящим). True — новый или изменился."""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO sec_materials (slot_id, source, ref, text, meta, created_at) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(slot_id, source, ref) DO UPDATE SET text = excluded.text, meta = excluded.meta "
+            "WHERE sec_materials.text != excluded.text",
+            (slot_id, source, str(ref), text, json.dumps(meta or {}, ensure_ascii=False), now()),
+        )
+        return cur.rowcount > 0
+
+
+def drop_material(slot_id: int, source: str, ref: str) -> bool:
+    with get_conn() as conn:
+        return conn.execute(
+            "DELETE FROM sec_materials WHERE slot_id = ? AND source = ? AND ref = ?", (slot_id, source, str(ref))
+        ).rowcount > 0
 
 
 def materials_of_slot(slot_id: int) -> list:
@@ -348,3 +380,39 @@ def set_alias(name_norm: str, part_row: Optional[int], nick: str) -> None:
         conn.execute(
             "INSERT OR REPLACE INTO sec_aliases (name_norm, part_row, nick) VALUES (?, ?, ?)", (name_norm, part_row, nick)
         )
+
+
+# --- говорящие в записях Zoom ---
+
+def get_speaker(label_norm: str):
+    with get_conn() as conn:
+        return conn.execute("SELECT * FROM sec_speakers WHERE label_norm = ?", (label_norm,)).fetchone()
+
+
+def get_speaker_by_id(speaker_id: int):
+    with get_conn() as conn:
+        return conn.execute("SELECT * FROM sec_speakers WHERE id = ?", (speaker_id,)).fetchone()
+
+
+def note_unknown_speaker(label_norm: str, label: str, day: str, lines: int) -> None:
+    """Неузнанная подпись — в очередь вопроса владельцу (один раз на подпись)."""
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO sec_speakers (label_norm, label, day, lines) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(label_norm) DO UPDATE SET day = excluded.day, lines = excluded.lines "
+            "WHERE sec_speakers.kind = 'pending' AND sec_speakers.asked = 0",
+            (label_norm, label, day, lines),
+        )
+
+
+def speakers_to_ask(day: str) -> list:
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT * FROM sec_speakers WHERE day = ? AND kind = 'pending' AND asked = 0 ORDER BY lines DESC", (day,)
+        ).fetchall()
+
+
+def set_speaker(speaker_id: int, **fields) -> None:
+    cols = ", ".join(f"{k} = ?" for k in fields)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE sec_speakers SET {cols} WHERE id = ?", (*fields.values(), speaker_id))

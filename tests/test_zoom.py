@@ -48,3 +48,56 @@ class ZoomTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SHARED = "\n".join([
+    "[12:00:00] Ведущий: Всем привет.",
+    "[12:00:30] Ведущий: Так, Глаша, давай.",
+    "[12:01:00] Глаша К: Ну у меня 47.",
+    "[12:05:00] Ведущий: Ок, вот точка Б.",
+    "[12:06:00] Глаша К: Да.",
+    "[12:07:00] Ведущий: Итак, по Глаше итог.",
+    "[12:08:00] Ведущий: Следующая.",
+    "[12:08:30] Ведущий: Мотя, твоя очередь.",
+    "[12:09:00] moti_x: Привет, 21 зуб.",
+    "[12:15:00] Ведущий: Всё, спасибо.",
+])
+
+
+class SpeakerSplitTests(unittest.TestCase):
+    def test_counts(self):
+        self.assertEqual(S.speaker_counts(SHARED), {"Ведущий": 7, "Глаша К": 2, "moti_x": 1})
+
+    def test_split_keeps_intro_and_summary(self):
+        parts = S.split_by_speakers(SHARED, {0: {"Глаша К"}, 1: {"moti_x"}})
+        a, b = parts[0].splitlines(), parts[1].splitlines()
+        self.assertIn("[12:07:00] Ведущий: Итак, по Глаше итог.", a)
+        self.assertIn("[12:08:30] Ведущий: Мотя, твоя очередь.", b)
+        self.assertNotIn("[12:09:00] moti_x: Привет, 21 зуб.", a)
+        self.assertNotIn("[12:01:00] Глаша К: Ну у меня 47.", b)
+        self.assertEqual(b[-1], "[12:15:00] Ведущий: Всё, спасибо.")
+
+    def test_speaker_matches(self):
+        self.assertTrue(S.speaker_matches("Глаша К", ["Глафира"]))
+        self.assertTrue(S.speaker_matches("moti_x", ["Матильда"], "@moti_x"))
+        self.assertFalse(S.speaker_matches("Ведущий", ["Глафира"], "@moti_x"))
+
+    def test_assign_shared_recording_by_speakers_ignores_schedule(self):
+        d = date(2026, 12, 3)
+        # слоты по расписанию далеко от записи — делим всё равно по голосам
+        slots = [S.Slot(d, datetime(2026, 12, 3, 4, 0).time(), "Глафира"), S.Slot(d, datetime(2026, 12, 3, 5, 0).time(), "Матильда")]
+        tr = S.Transcript("Zoom 03.12 12-00", datetime(2026, 12, 3, 12, 0), 900, SHARED)
+        nick = {1: "@moti_x"}
+        who = lambda i, sp: S.speaker_matches(sp, [slots[i].name], nick.get(i, ""))
+        out = S.assign_transcripts(slots, [tr], who_of=who)
+        self.assertEqual(set(out), {0, 1})
+        self.assertIn("Глаша К: Ну у меня 47", out[0][0].text)
+        self.assertIn("moti_x: Привет", out[1][0].text)
+        self.assertEqual([s.name for s in out[0][0].shared_with], ["Матильда"])
+
+    def test_no_speakers_known_falls_back_to_time(self):
+        d = date(2026, 12, 3)
+        slots = [S.Slot(d, datetime(2026, 12, 3, 8, 0).time(), "Петя")]  # 08:00 МСК = 12:00 Таиланд
+        tr = S.Transcript("Zoom 03.12 12-00", datetime(2026, 12, 3, 12, 0), 900, SHARED)
+        out = S.assign_transcripts(slots, [tr], who_of=lambda i, sp: False)
+        self.assertEqual(out[0][0].text, SHARED)
