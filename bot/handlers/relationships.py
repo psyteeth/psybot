@@ -172,6 +172,11 @@ TOOTH_BRIDGE_NONE_TEXT = (
 TOOTH_BRIDGE_NARROW_Q = (
     "Понял, бывает со многими. А с кем из них это ощущается ярче всего? Назови одного человека — с него и начнём."
 )
+# 04.12: назвал несколько равноправных вариантов («клиенты? или сама с собой») — спросить, с кого начать.
+TOOTH_BRIDGE_PICK_Q = (
+    "Похоже, это бывает и тут, и тут. Давай разберём одну ситуацию — так станет понятнее, что на самом "
+    "деле стоит за зубом. С чего начнём?"
+)
 TOOTH_BRIDGE_LATER_TEXT = "Хорошо. Когда захочешь — разбор с этим человеком есть в меню."
 OTHER_PERSON_QUESTION = "А кто это для тебя?"
 OTHER_PERSON_REASK = "Понял. А кто он(а) тебе — коллега, сосед(ка), родственник, знакомый, незнакомый человек?"
@@ -1344,6 +1349,16 @@ async def _process_tooth_bridge(update: Update, context: ContextTypes.DEFAULT_TY
     context.user_data.pop("rel_bridge_narrowed", None)
     if not answer["found"]:
         return await _finish_tooth(update, context, session_id, "bridge_none", TOOTH_BRIDGE_NONE_TEXT)
+    options = answer.get("options") or [answer["who"]]
+    if len(options) > 1:
+        context.user_data["rel_bridge_options"] = options
+        keyboard = InlineKeyboardMarkup(
+            [[InlineKeyboardButton(opt[:40], callback_data=f"rel_bridge:pick:{i}")] for i, opt in enumerate(options)]
+            + [[InlineKeyboardButton("Не сейчас", callback_data="rel_bridge:no")]]
+        )
+        await _send(update, context, session_id, "tooth_bridge_offer", TOOTH_BRIDGE_PICK_Q, reply_markup=keyboard)
+        return TOOTH_BRIDGE_CHOICE
+    context.user_data.pop("rel_bridge_options", None)
     context.user_data["rel_bridge_who"] = answer["who"]
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("Да, разбираем", callback_data="rel_bridge:yes")],
@@ -1361,9 +1376,17 @@ async def tooth_bridge_choice(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not session_id:
         return ConversationHandler.END
     who = context.user_data.pop("rel_bridge_who", "")
+    options = context.user_data.pop("rel_bridge_options", None) or []
     if query.data == "rel_bridge:no":
         return await _finish_tooth(update, context, session_id, "bridge_later", TOOTH_BRIDGE_LATER_TEXT)
-    await _log_turn(session_id, update.effective_user, "tooth_bridge_offer", "человек", "Да, разбираем")
+    choice_label = "Да, разбираем"
+    if query.data.startswith("rel_bridge:pick:"):
+        try:
+            who = options[int(query.data.rsplit(":", 1)[1])]
+        except (ValueError, IndexError):
+            who = options[0] if options else who
+        choice_label = who
+    await _log_turn(session_id, update.effective_user, "tooth_bridge_offer", "человек", choice_label)
     db.update_relationship_session(session_id, e_outcome="bridge_to_person")
     db.finish_relationship_session(session_id, exit_step="bridge")
     await _complete_flow(update, context, session_id)
@@ -1375,6 +1398,22 @@ async def tooth_bridge_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     """Текст вместо кнопки на предложении разобрать — «да»/«нет» словами."""
     session_id = context.user_data.get("rel_session_id")
     text = update.effective_message.text or ""
+    options = context.user_data.pop("rel_bridge_options", None)
+    if session_id and options:
+        # Ответили словами на «С чего начнём?» — ищем вариант в тексте, иначе спрашиваем LLM.
+        low = text.lower()
+        who = next((o for o in options if o.lower()[:5] in low), "")
+        if not who:
+            answer = await llm.classify_tooth_bridge_answer(TOOTH_BRIDGE_PICK_Q, text)
+            who = answer["who"] if answer["found"] else ""
+        if who:
+            await _log_turn(session_id, update.effective_user, "tooth_bridge_offer", "человек", text)
+            db.update_relationship_session(session_id, e_outcome="bridge_to_person")
+            db.finish_relationship_session(session_id, exit_step="bridge")
+            await _complete_flow(update, context, session_id)
+            return await _start_session(update, context, via_query=False, skip_ab=True, obj="person",
+                                        prefill_who=who, from_tooth=session_id)
+        return await _finish_tooth(update, context, session_id, "bridge_later", TOOTH_BRIDGE_LATER_TEXT)
     if session_id and await llm.classify_yes_no(text):
         who = context.user_data.pop("rel_bridge_who", "")
         db.update_relationship_session(session_id, e_outcome="bridge_to_person")

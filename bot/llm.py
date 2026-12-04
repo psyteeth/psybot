@@ -2595,20 +2595,35 @@ TOOTH_BRIDGE_ANSWER_SYSTEM = (
     'found=false, who="". '
     # 04.12, живой кейс: «да со всеми» понято как «нигде» — разбор закрыт фразой «сразу не всегда видно».
     "general=true — если человек ПОДТВЕРДИЛ, что так бывает, но не назвал конкретного человека: «да, со "
-    "всеми», «везде так», «да, часто», «бывает, с разными людьми» (found=false). Иначе general=false."
+    "всеми», «везде так», «да, часто», «бывает, с разными людьми» (found=false). Иначе general=false. "
+    # 04.12, живой кейс: «Может с клиентами? Или с самой собой…» — бот молча взял первое.
+    '"options": список ВСЕХ разных кандидатов, которых человек назвал как равноправные варианты '
+    "(«может с клиентами? или с самой собой», «с мужем или с начальником»), коротко, как назвал человек. "
+    "Если человек сам выделил одного как главного («со всеми, но ярче всего с мамой», «с мужем порой, "
+    "но уничтоженной — с мамой») — options только из него. Если назван один — options из одного. "
+    'Если found=false — options=[]. Полный формат: {"found": ..., "who": "первый или главный", '
+    '"general": ..., "options": ["...", "..."]}.'
 )
 
 
 async def classify_tooth_bridge_answer(question: str, answer: str) -> dict:
     try:
-        raw = await _ask(TOOTH_BRIDGE_ANSWER_SYSTEM, f"Вопрос: {question}\nОтвет: {answer}", MODEL_SONNET, max_tokens=80)
+        raw = await _ask(TOOTH_BRIDGE_ANSWER_SYSTEM, f"Вопрос: {question}\nОтвет: {answer}", MODEL_SONNET, max_tokens=160)
         data = json.loads(_strip_code_fence(raw))
         who = str(data.get("who", "")).strip()
         found = bool(data.get("found")) and bool(who)
-        return {"found": found, "who": who[:60], "general": bool(data.get("general")) and not found}
+        options: list[str] = []
+        if found:
+            for item in data.get("options") or []:
+                item = str(item).strip()[:60]
+                if item and item.lower() not in {o.lower() for o in options}:
+                    options.append(item)
+            options = options[:4] or [who[:60]]
+        return {"found": found, "who": who[:60], "general": bool(data.get("general")) and not found,
+                "options": options}
     except Exception:  # noqa: BLE001
         logger.exception("classify_tooth_bridge_answer упал/не распарсился")
-        return {"found": False, "who": "", "general": False}
+        return {"found": False, "who": "", "general": False, "options": []}
 
 
 # 02.11, решение автора: на крючок «Хочешь, покажу на простом примере?» + «да» — не список

@@ -438,6 +438,16 @@ async def test_20_live_cases_0412():
     check("22. «А какие варианты есть?» в финале → вариант из ответов, не карточка",
           s == rel.E_FOLLOWUP and last.startswith("Например, можно"), last[:100])
 
+    SENT.clear()
+    sid = new_rel_session(object_type="tooth", tooth_number=11, other_person_label="зуб 11", arrow_worst="неудачница")
+    ctx = fake_context({"rel_session_id": sid, "rel_bridge_q": rel.TOOTH_BRIDGE_FALLBACK_Q})
+    s1 = await rel._process_tooth_bridge(fake_update(), ctx, "Может с клиентами? Или с самой собой когда хочется иметь другой доход")
+    opts = ctx.user_data.get("rel_bridge_options") or []
+    asked = SENT[-1]["text"] if SENT else ""
+    check("24. Мост: два варианта («клиенты? или сама с собой») → «С чего начнём?» с кнопками",
+          s1 == rel.TOOTH_BRIDGE_CHOICE and len(opts) == 2 and asked == rel.TOOTH_BRIDGE_PICK_Q,
+          f"state={s1}; options={opts}; бот={asked[:60]!r}")
+
     from bot import hostility
     SENT.clear()
     ctx = fake_context({})
