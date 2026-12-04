@@ -5,8 +5,8 @@
 эфиров через час — новая ссылка через час.
 
 Блок = тренер в колонке B и строки с временем под ним (пустые тоже). Пост — в начало блока минута
-в минуту (EFIR_LEAD_MIN=0), удаление — за EFIR_DELETE_BEFORE_END_MIN=1 минуту до конца эфира (конец = последняя строка блока +
-шаг между строками; 12:00–12:45 → удаление 12:59). Блок
+в минуту (EFIR_LEAD_MIN=0), удаление — за EFIR_DELETE_BEFORE_END_MIN=1 минуту до конца эфира (конец = последний записанный слот +
+15 минут; 12:00–12:45 → удаление 12:59, пустые слоты в конце не продлевают). Блок
 без записавшихся — без поста. Пересекающиеся окна склеиваются: пост не дублируется.
 Воскресенье — в чат «Психостоматология №1» (EFIR_SUNDAY_CHAT_ID), остальные дни — в «Исцеление
 отношений».
@@ -71,6 +71,7 @@ class Block:
     trainer: str
     times: list[dt.time] = field(default_factory=list)
     names: list[str] = field(default_factory=list)
+    booked: list[dt.time] = field(default_factory=list)  # строки, где кто-то записан
 
 
 def parse_blocks(values: list[list[str]], year: int, month: int) -> list[Block]:
@@ -101,16 +102,17 @@ def parse_blocks(values: list[list[str]], year: int, month: int) -> list[Block]:
             name = S._cell(values, r, c + 1)
             if name and not S._parse_time(name) and not S._parse_day(name, year, month):
                 b.names.extend(S.split_slot_names(name))
+                b.booked.append(t)
     return sorted(blocks.values(), key=lambda b: (b.day, min(b.times)))
 
 
-def block_end(times: list[dt.time], day: dt.date) -> dt.datetime:
-    """Конец эфира: последняя строка блока + шаг между строками (обычно 15 мин; в воскресенье
-    7:07, 7:21 → шаг 14). Одна строка — 15 минут."""
-    ts = sorted(dt.datetime.combine(day, t, tzinfo=MSK) for t in set(times))
-    steps = [b - a for a, b in zip(ts, ts[1:])]
-    step = min(steps) if steps else dt.timedelta(minutes=15)
-    return ts[-1] + step
+SLOT = dt.timedelta(minutes=15)
+
+
+def block_end(booked: list[dt.time], day: dt.date) -> dt.datetime:
+    """Конец эфира: последний записанный слот + 15 минут. Пустые слоты в конце блока не в счёт
+    (04.12, автор: «если после Певучей никого нет — удаляется после её слота»)."""
+    return dt.datetime.combine(day, max(booked), tzinfo=MSK) + SLOT
 
 
 def windows(blocks: list[Block], day: dt.date, trainer: str, lead: dt.timedelta,
@@ -123,7 +125,7 @@ def windows(blocks: list[Block], day: dt.date, trainer: str, lead: dt.timedelta,
         if b.day != day or b.trainer != trainer or not b.names:
             continue
         first = dt.datetime.combine(day, min(b.times), tzinfo=MSK)
-        post, delete = first - lead, block_end(b.times, day) - before_end
+        post, delete = first - lead, block_end(b.booked, day) - before_end
         if out and post <= out[-1][1]:
             out[-1] = (out[-1][0], max(out[-1][1], delete))
         else:
