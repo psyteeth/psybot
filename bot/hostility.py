@@ -56,6 +56,15 @@ CONCEPT_BOT_COMPLAINT_TEXT = (
     f"администратору {ADMIN_USERNAME}, добавят."
 )
 
+# 04.12, решение автора: все 4 «выпада» с 20.10 были ложными — колкость получали люди, у которых бот
+# завис или задал непонятный вопрос. Претензия к боту/формату в разборе — признать и повторить вопрос
+# проще; колкости остаются только на выпады против концепции.
+BOT_COMPLAINT_ACK = "Похоже, я спросил непонятно — извини. Скажу проще: {question}"
+BOT_COMPLAINT_ACK_NO_Q = (
+    "Похоже, я тут сбился — извини. Если бот завис или отвечает невпопад, напиши администратору "
+    f"{ADMIN_USERNAME}, разберёмся. А разбор можно продолжить — ответь на последний вопрос своими словами."
+)
+
 FINAL_MESSAGE = (
     "Похоже, спорить тебе интереснее, чем разбираться. Хочешь поспорить с живым человеком — пиши "
     f"{ADMIN_USERNAME}."
@@ -203,7 +212,7 @@ async def precheck(
     ):
         return "none"
 
-    if branch == "concept" and verdict["target"] == "bot":
+    if branch == "concept" and verdict["target"] in ("bot", "format"):
         # 13.11, решение автора (живой кейс girlofjulie: «ты туп туп. и Мария не отвечает» после
         # ерунды бота про школу): претензия к боту в «Концепции» — не выпад, а повод отправить в чат
         await update.effective_message.reply_text(CONCEPT_BOT_COMPLAINT_TEXT, reply_markup=back_to_menu_keyboard())
@@ -214,7 +223,30 @@ async def precheck(
         )
         return "hostile"
 
+    if verdict["target"] in ("bot", "format"):
+        return await _acknowledge_bot_complaint(update, branch, step, text, verdict, bot_question)
+
     return await _respond_hostile(update, context, branch, step, text, verdict)
+
+
+async def _acknowledge_bot_complaint(update, branch: str, step: str, text: str, verdict: dict, bot_question) -> str:
+    user = update.effective_user
+    reply_text = BOT_COMPLAINT_ACK_NO_Q
+    if bot_question:
+        simpler = await llm.simplify_question(bot_question)
+        if simpler:
+            reply_text = BOT_COMPLAINT_ACK.format(question=simpler)
+    await update.effective_message.reply_text(reply_text)
+    await sheets_logger.append(
+        "Диалоги",
+        [db.now(), user.id, "", user.username or "", branch, "", step, "бот", reply_text[:2000], "признал_ошибку"],
+    )
+    await sheets_logger.append(
+        "Выпады",
+        [db.now(), user.id, user.username or "", branch, step, text,
+         verdict["target"], verdict["confidence"], "", "к боту → признал, повторил вопрос", reply_text, "", "", "нет"],
+    )
+    return "hostile"
 
 
 async def _respond_hostile(update, context, branch: str, step: str, text: str, verdict: dict) -> str:

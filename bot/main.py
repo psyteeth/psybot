@@ -10,8 +10,11 @@ from telegram.ext import (
     filters,
 )
 
-from bot import author_questions, db, secretary_bot
+from bot import author_questions, daily_report, db, secretary_bot
 from bot.config import (
+    ADMIN_CHAT_ID,
+    DAILY_REPORT_HOUR_UTC,
+    DAILY_REPORT_MINUTE_UTC,
     PERSISTENCE_PATH,
     STATS_WEEKLY_HOUR_UTC,
     STATS_WEEKLY_MINUTE_UTC,
@@ -63,6 +66,7 @@ def build_application():
     application.add_handler(CommandHandler("dialog", menu.dialog_command))
     application.add_handler(CommandHandler("reload", menu.reload_command))
     application.add_handler(CommandHandler("stats_funnel", menu.stats_funnel_command))
+    application.add_handler(CommandHandler("daily", daily_command))
     application.add_handler(CommandHandler("export", menu.export_command))
     application.add_handler(CommandHandler("links", menu.links_command))
     application.add_handler(CommandHandler("chatid", menu.chatid_command))
@@ -81,7 +85,24 @@ def build_application():
         name="weekly_stats",
     )
 
+    application.job_queue.run_daily(
+        daily_report.daily_job,
+        time=datetime.time(hour=DAILY_REPORT_HOUR_UTC, minute=DAILY_REPORT_MINUTE_UTC, tzinfo=datetime.timezone.utc),
+        name="daily_report",
+    )
+
     return application
+
+
+async def daily_command(update, context) -> None:
+    """/daily [часы] — ежедневный отчёт по запросу, только для админа."""
+    if not ADMIN_CHAT_ID or str(update.effective_user.id) != str(ADMIN_CHAT_ID):
+        return
+    hours = 24
+    if context.args and context.args[0].isdigit():
+        hours = max(1, min(int(context.args[0]), 24 * 31))
+    await update.effective_message.reply_text("Собираю отчёт, это минута-две…")
+    await daily_report.send(context.bot, update.effective_chat.id, hours)
 
 
 def main() -> None:

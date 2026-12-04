@@ -168,6 +168,10 @@ TOOTH_BRIDGE_NONE_TEXT = (
     "Сразу это видно не всегда — и это нормально. Понаблюдай: где в общении всплывут те же чувства и "
     "те же мысли о себе — там и стоит копать. Когда найдёшь, приходи: разберём эту ситуацию здесь же."
 )
+# 04.12: на «да, со всеми» — не закрывать, а один раз сузить до одного человека.
+TOOTH_BRIDGE_NARROW_Q = (
+    "Понял, бывает со многими. А с кем из них это ощущается ярче всего? Назови одного человека — с него и начнём."
+)
 TOOTH_BRIDGE_LATER_TEXT = "Хорошо. Когда захочешь — разбор с этим человеком есть в меню."
 OTHER_PERSON_QUESTION = "А кто это для тебя?"
 OTHER_PERSON_REASK = "Понял. А кто он(а) тебе — коллега, сосед(ка), родственник, знакомый, незнакомый человек?"
@@ -186,7 +190,9 @@ def _parse_discomfort(text: str) -> int | None:
     # эти поясняющие слова (нужные для проверки противоречия в E_discomfort_after) терялись в
     # отклонённом сообщении. Теперь число ищем внутри текста — с пояснением оно тоже принимается, а
     # сырой текст с пояснением сохраняется (см. вызовы discomfort_*_raw).
-    m = re.search(r"(?<!\d)(10|[0-9])(?!\d)", text)
+    # 04.12, живой кейс: «Ну и 6ка справа фонит» (шестой зуб болит) засчитано как дискомфорт 6.
+    # Цифра, слитая с буквами («6ка», «3-й», «36й»), — не оценка.
+    m = re.search(r"(?<![\w-])(10|[0-9])(?![\w-])", text)
     if not m:
         return None
     n = int(m.group(1))
@@ -1330,6 +1336,12 @@ async def _process_tooth_bridge(update: Update, context: ContextTypes.DEFAULT_TY
     bridge = f"{row['tooth_bridge']}\n{text}" if row["tooth_bridge"] else text
     db.update_relationship_session(session_id, tooth_bridge=bridge)
     answer = await llm.classify_tooth_bridge_answer(question, text)
+    if not answer["found"] and answer.get("general") and not context.user_data.get("rel_bridge_narrowed"):
+        context.user_data["rel_bridge_narrowed"] = True
+        context.user_data["rel_bridge_q"] = TOOTH_BRIDGE_NARROW_Q
+        await _send(update, context, session_id, "tooth_bridge", TOOTH_BRIDGE_NARROW_Q)
+        return TOOTH_BRIDGE
+    context.user_data.pop("rel_bridge_narrowed", None)
     if not answer["found"]:
         return await _finish_tooth(update, context, session_id, "bridge_none", TOOTH_BRIDGE_NONE_TEXT)
     context.user_data["rel_bridge_who"] = answer["who"]

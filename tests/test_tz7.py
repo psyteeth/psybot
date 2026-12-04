@@ -401,6 +401,54 @@ async def test_18_author_question_and_concept_prefill():
           and row["a_event"] == "в чате подкалывают друг друга и вешают ярлыки", f"states={s1},{s2},{s3}")
 
 
+async def test_20_live_cases_0412():
+    """04.12, живые кейсы 15–18.11: «да со всеми» на мосту, смешанный ответ на A, «А какие варианты
+    есть?» в финале, «ты туп» в разборе."""
+    SENT.clear()
+    sid = new_rel_session(object_type="tooth", tooth_number=16, other_person_label="зуб 16", arrow_worst="я никчемная")
+    ctx = fake_context({"rel_session_id": sid, "rel_bridge_q": rel.TOOTH_BRIDGE_FALLBACK_Q})
+    s1 = await rel._process_tooth_bridge(fake_update(), ctx, "да со всеми")
+    asked = SENT[-1]["text"] if SENT else ""
+    s2 = await rel._process_tooth_bridge(fake_update(), ctx, "ярче всего с мамой")
+    check("20. Мост: «да со всеми» → «с кем ярче?» → предложение разобрать",
+          s1 == rel.TOOTH_BRIDGE and asked == rel.TOOTH_BRIDGE_NARROW_Q and s2 == rel.TOOTH_BRIDGE_CHOICE,
+          f"states={s1},{s2}; бот={asked[:60]!r}")
+
+    SENT.clear()
+    sid = new_rel_session(other_person="другое", other_person_label="клиенты", other_person_gender="pl")
+    ctx = fake_context({"rel_session_id": sid})
+    r = await rel._check_dozhim(fake_update(), ctx, sid, "A",
+        "Когда отменяют занятия, не переносят, а именно отмена. Время используют мое свыше лимита. Ну это более "
+        "меня бесит то, что я сама не могу границы строго установить. Это же не о клиентах, обо мне?")
+    check("21. Смешанный ответ на A (поведение клиентов + мысль о себе) — принят без «Я слышу, но не понимаю»",
+          r is None, f"r={r}, бот={[m['text'][:50] for m in SENT]}")
+
+    SENT.clear()
+    sid = new_rel_session(
+        other_person="родственник", other_person_label="сестра", other_person_gender="f",
+        a_event="сестра смотрит и говорит не тем тоном, хочет меня переделать",
+        b_narrative_confirmed="Правильно понимаю: она должна была бы просто любить тебя как сестру, и тогда всё было бы хорошо?",
+        d7_friend="Требовать этого невозможно", d8_semantic="Вторая фраза помягче",
+        c_consequence="Я обижаюсь, замолкаю и ухожу",
+    )
+    ctx = fake_context({"rel_session_id": sid, "rel_e_first_answer": "Хочется вообще не реагировать. Но отреагирую так, как и раньше",
+                        "rel_e_followup_q": "Что помогло бы тебе заметить момент выбора реакции?"})
+    s = await rel._process_e_followup(fake_update(), ctx, "А какие варианты есть?")
+    last = SENT[-1]["text"] if SENT else ""
+    check("22. «А какие варианты есть?» в финале → вариант из ответов, не карточка",
+          s == rel.E_FOLLOWUP and last.startswith("Например, можно"), last[:100])
+
+    from bot import hostility
+    SENT.clear()
+    ctx = fake_context({})
+    status = await hostility.precheck(fake_update(), ctx, branch="relationships", step="C_feeling",
+                                      bot_question="Какой ты себя чувствуешь в этот момент?",
+                                      text_override="ты туп туп, не отвечаешь вообще")
+    reply = SENT[-1]["text"] if SENT else ""
+    check("23. «ты туп» в разборе → извинение и вопрос проще, не колкость",
+          status == "hostile" and reply.startswith("Похоже, я спросил непонятно"), reply[:100])
+
+
 def test_3_one_question():
     bad = [m for m in SENT_ALL if m["text"].count("?") > 1]
     check("3. Ни одно сообщение бота не содержит больше одного «?»", not bad,
@@ -416,7 +464,7 @@ async def main():
         test_6_b_no_additions, test_7_single_final, test_8_teeth_his, test_9_two_teeth, test_10_no_duplicates,
         test_11_dozhim_wife, test_12_abcde_additions, test_13_tooth_bridge,
         test_15_vague_feeling_and_despair, test_17_d8_self_answer,
-        test_18_author_question_and_concept_prefill,
+        test_18_author_question_and_concept_prefill, test_20_live_cases_0412,
     ]
     for t in tests:
         try:

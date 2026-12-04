@@ -167,6 +167,10 @@ EXIT_INTENT_CONFIDENCE_THRESHOLD = 0.7
 STATS_WEEKLY_WEEKDAY = 0  # 0 = понедельник (Monday в датах JobQueue)
 STATS_WEEKLY_HOUR_UTC = 3
 STATS_WEEKLY_MINUTE_UTC = 0
+# 04.12: ежедневный отчёт автору — 03:05 UTC (10:05 по Бангкоку), окно — прошедшие 24 часа
+DAILY_REPORT_HOUR_UTC = 3
+DAILY_REPORT_MINUTE_UTC = 5
+REPORT_TZ_OFFSET_HOURS = int(os.environ.get("REPORT_TZ_OFFSET_HOURS", "7"))
 
 
 # --- «Секретарь созвонов» (docs/ТЗ_секретарь_созвонов.md, bot/secretary*.py) ---
