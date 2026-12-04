@@ -839,6 +839,21 @@ async def morning_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 # ================================================================ запись в таблицу
 
+def _slot_transcript(slot_id: int, nick: str) -> str:
+    """Кусок записи Zoom этого слота для столбца «расшифровка» (подписи: «Тренер», @ники)."""
+    slot = sdb.get_slot(slot_id)
+    day = dt.date.fromisoformat(slot["day"])
+    parts = []
+    for m in sdb.materials_of_slot(slot_id):
+        if m["source"] != "запись":
+            continue
+        others = [(o["nick"] or "", om["text"]) for o in sdb.slots_of_day(slot["day"]) if o["id"] != slot_id
+                  for om in sdb.materials_of_slot(o["id"]) if om["source"] == "запись" and om["ref"] == m["ref"]]
+        names = S.transcript_names(m["text"], others, nick, _speaker_staff)
+        parts.append(S.transcript_cell(day, m["text"], names))
+    return "\n\n".join(p for p in parts if p)[:S.TRANSCRIPT_CELL_MAX]
+
+
 async def _write_drafts(day: dt.date, drafts: list) -> tuple[int, int, int]:
     """Пишет черновики в листы; по каждому слоту, у которого больше нет черновиков, — строка журнала."""
     journal = await asyncio.to_thread(google.journal, day)
@@ -860,7 +875,12 @@ async def _write_drafts(day: dt.date, drafts: list) -> tuple[int, int, int]:
         items = by_tab.get(tab, [])
         if not items:
             continue
-        await asyncio.to_thread(google.append_rows, tab, [sdb.draft_row(d) for d in items])
+        rows = [sdb.draft_row(d) for d in items]
+        if tab == S.TAB_CALIBRATIONS:
+            for d, r in zip(items, rows):
+                if not str(r.get("расшифровка") or "").strip():
+                    r["расшифровка"] = _slot_transcript(d["slot_id"], r.get("ник_tg", ""))
+        await asyncio.to_thread(google.append_rows, tab, rows)
         for d in items:
             sdb.update_draft(d["id"], status="added")
         counts[tab] = len(items)

@@ -138,3 +138,26 @@ class SpeakerPlanTests(unittest.TestCase):
         out = S.assign_transcripts(self.slots, [self.tr], who_of=self.who)
         self.assertEqual(set(out), {0, 1})
         self.assertIn("Телефон 7", out[1][0].text)
+
+
+class TranscriptCellTests(unittest.TestCase):
+    def test_labels_replaced(self):
+        from datetime import date
+        text = "[12:00:01] Антон Казаков: Привет\n[12:00:05] Ира Л: Привет\nпродолжение"
+        cell = S.transcript_cell(date(2026, 12, 4), text, {"Антон Казаков": "Тренер", "Ира Л": "@ira"})
+        lines = cell.splitlines()
+        self.assertTrue(lines[0].startswith("Созвон 04.12.2026, расшифровка Zoom"))
+        self.assertEqual(lines[1], "[12:00:01] Тренер: Привет")
+        self.assertEqual(lines[2], "[12:00:05] @ira: Привет")
+        self.assertEqual(lines[3], "продолжение")
+
+    def test_long_is_cut(self):
+        from datetime import date
+        cell = S.transcript_cell(date(2026, 12, 4), "[12:00:01] X: " + "a" * 60000, {})
+        self.assertLessEqual(len(cell), S.TRANSCRIPT_CELL_MAX + 20)
+
+    def test_names(self):
+        own = "[1] x\n" + "\n".join(["[12:00:01] Олег: a"] * 3 + ["[12:00:02] Антон: b"] * 5 + ["[12:00:03] Ира Л: c"] * 4)
+        other = "\n".join(["[11:00:01] Олег: a"] * 20 + ["[11:00:02] Антон: b"] * 30)
+        names = S.transcript_names(own, [("@oleg", other)], "@ira")
+        self.assertEqual(names, {"Олег": "@oleg", "Антон": "Тренер", "Ира Л": "@ira"})

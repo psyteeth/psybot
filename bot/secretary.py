@@ -58,7 +58,7 @@ PARTICIPANT_COLUMNS = [
 ]
 CALIBRATION_COLUMNS = [
     "дата", "ник_tg", "название", "адресат_роль", "точка_А", "точка_АА", "точка_Б",
-    "названия_точек", "источник", "достоверность", "на_сайт", "зуб", "техника",
+    "названия_точек", "источник", "достоверность", "на_сайт", "зуб", "техника", "расшифровка",
 ]
 # Ключи техник — строка 2 листа «Техники» (столбец «техника» в «Калибровках»); неясно — «уточнить».
 TECHNIQUES = [
@@ -609,6 +609,46 @@ _SPEAKER_LINE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\]\s+([^:\n]{1,60}):\s")
 def speaker_of_line(line: str) -> str:
     m = _SPEAKER_LINE.match(line)
     return m.group(1).strip() if m else ""
+
+
+TRANSCRIPT_CELL_MAX = 49_000  # в ячейке Google не больше 50 000 символов
+
+
+def transcript_cell(day: date, text: str, names: dict[str, str], default: str = "Участник") -> str:
+    """Кусок расшифровки Zoom для столбца «расшифровка» в «Калибровках» — чтобы запись не терялась,
+    когда видео в Zoom удалят. names: подпись Zoom → как подписать («Тренер», @ник); остальные — default."""
+    if not text.strip():
+        return ""
+    out = [f"Созвон {fmt_date(day)}, расшифровка Zoom (время — Таиланд)"]
+    for line in text.splitlines():
+        sp = speaker_of_line(line)
+        if sp:
+            line = line.replace(f"] {sp}:", f"] {names.get(sp, default)}:", 1)
+        out.append(line)
+    cell = "\n".join(out)
+    return cell if len(cell) <= TRANSCRIPT_CELL_MAX else cell[:TRANSCRIPT_CELL_MAX] + "\n…(обрезано)"
+
+
+def transcript_names(own_text: str, others: list[tuple[str, str]], nick: str, staff=None) -> dict[str, str]:
+    """Кто есть кто в куске записи слота. others — (ник другого слота, его кусок той же записи).
+    Тренер — подпись с наибольшим числом реплик во всей записи (и помеченные тренером); голоса, которых
+    больше всего в куске другого слота, — его ник; остальные голоса куска — ник этого слота."""
+    total: dict[str, int] = {}
+    per: list[tuple[str, dict]] = [(nick, speaker_counts(own_text))] + [(n, speaker_counts(t)) for n, t in others]
+    for _, c in per:
+        for sp, k in c.items():
+            total[sp] = total.get(sp, 0) + k
+    if not total:
+        return {}
+    host = max(total, key=lambda sp: total[sp])
+    names = {}
+    for sp in per[0][1]:
+        if sp == host or (staff and staff(sp)):
+            names[sp] = "Тренер"
+            continue
+        best = max(per, key=lambda x: x[1].get(sp, 0))
+        names[sp] = (best[0] or "Участник") if best[1].get(sp, 0) > per[0][1][sp] else (nick or "Участник")
+    return names
 
 
 def speaker_counts(text: str) -> dict[str, int]:
