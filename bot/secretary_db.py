@@ -436,4 +436,4 @@ def mark_diag(keys) -> None:
 
 def diag_count() -> int:
     with get_conn() as conn:
-        return conn.execute("SELECT COUNT(*) FROM sec_diag_seen").fetchone()[0]
+        return conn.execute("SELECT COUNT(*) FROM sec_diag_seen WHERE key NOT LIKE 'trainer:%'").fetchone()[0]

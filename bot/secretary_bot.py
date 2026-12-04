@@ -34,6 +34,7 @@ from bot import llm
 from bot import secretary as S
 from bot import zoom
 from bot import diagnostics as D
+from bot import trainers as T
 from bot import secretary_db as sdb
 from bot.config import (
     ADMIN_CHAT_ID,
@@ -231,6 +232,28 @@ class SecretaryGoogle:
             ], value_input_option="RAW")
         self._tab_cache.pop(S.TAB_CARDS, None)
 
+    def append_trainer_rows(self, trainer: str, rows: list[dict]) -> int:
+        """Вкладка «Тренер_<Имя>»: нет — создаём (заголовок + строка-подсказка), строки дописываем снизу."""
+        if not rows:
+            return 0
+        book = self._participants_book()
+        title = T.tab_title(trainer)
+        try:
+            ws = book.worksheet(title)
+        except gspread.WorksheetNotFound:
+            ws = book.add_worksheet(title=title, rows=300, cols=len(T.COLUMNS))
+            ws.update(range_name="A1", values=[T.COLUMNS, T.HINT], value_input_option="RAW")
+            ws.freeze(rows=1)
+        values = ws.get_all_values()
+        header = [h.strip() for h in (values[0] if values else T.COLUMNS)]
+        start = S.first_empty_row(values)
+        out = [[S.sanitize_cell(r.get(h, "")) for h in header] for r in rows]
+        need = start + len(out) - 1
+        if need > ws.row_count:
+            ws.add_rows(need - ws.row_count + 50)
+        ws.update(range_name=f"A{start}", values=out, value_input_option="RAW")
+        return len(out)
+
 
 google = SecretaryGoogle()
 
@@ -290,7 +313,11 @@ async def refresh_day(day: dt.date, until_msk: dt.time | None) -> tuple[list, li
 
     transcripts = await asyncio.to_thread(google.transcripts, day)
     # Zoom: облачные расшифровки за тот же день (если ключи заданы). Телемост остаётся для старых записей.
-    transcripts = sorted(transcripts + await asyncio.to_thread(zoom.transcripts, day), key=lambda t: t.start_th)
+    # Записи других тренеров с той же ссылки (эфиры Гульназ, Яны, Тани) сюда не идут — их пишет trainers_job.
+    day_all = S.slots_for_day(slots_all, day)
+    zoom_own = [t for t in await asyncio.to_thread(zoom.transcripts, day)
+                if not T.is_other_trainer(t, day_all, SECRETARY_TRAINER)]
+    transcripts = sorted(transcripts + zoom_own, key=lambda t: t.start_th)
     who_of = _speaker_matcher(slots, by_index, participants)
     assigned = S.assign_transcripts(slots, transcripts, who_of=who_of, staff=_speaker_staff)
     got = {}  # файл записи → слоты, которым достался кусок
@@ -1163,6 +1190,56 @@ async def diagnostics_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.exception("Секретарь: не смог завести диагностику из таблицы")
 
 
+async def trainers_day(day: dt.date) -> dict[str, int]:
+    """Записи Zoom других тренеров за день → строки во вкладках «Тренер_<Имя>». Каждый кусок —
+    один раз (ключ в sec_diag_seen с приставкой trainer:). Возвращает тренер → сколько строк."""
+    if not zoom.configured():
+        return {}
+    day_all = S.slots_for_day(await asyncio.to_thread(google.efiry, day), day)
+    trs = [t for t in await asyncio.to_thread(zoom.transcripts, day)
+           if T.is_other_trainer(t, day_all, SECRETARY_TRAINER)]
+    if not trs:
+        return {}
+    participants = S.parse_participants(await asyncio.to_thread(google.tab_values, S.TAB_PARTICIPANTS, 300))
+    written: dict[str, int] = {}
+    for tr in trs:
+        trainer = T.trainer_of(tr, day_all)
+        slots = [s for s in day_all if s.trainer == trainer]
+        rows, keys = [], []
+        for piece in T.pieces(tr, slots):
+            key = "trainer:" + piece.key
+            if sdb.diag_seen(key) or len(piece.text) < 300:
+                continue
+            m = S.match_participant(piece.who, participants)
+            participant = m.participant if m.status == "ok" else None
+            try:
+                raw = await llm._ask(T.SYSTEM_PROMPT, f"Тренер: {trainer.capitalize()}\n\n{piece.text}", MODEL_SONNET, max_tokens=1500)
+                data = S.parse_llm_json(raw)
+            except Exception:  # noqa: BLE001
+                logger.exception("Тренеры: не разобрал кусок записи (%s)", trainer)
+                continue
+            rows.append(T.row_for(piece, data, participant, tr))
+            keys.append(key)
+        if rows:
+            await asyncio.to_thread(google.append_trainer_rows, trainer, rows)
+            sdb.mark_diag(keys)
+            written[trainer] = written.get(trainer, 0) + len(rows)
+    if written:
+        logger.info("Тренеры %s: %s", day.isoformat(), written)
+    return written
+
+
+async def trainers_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Раз в час: созвоны других тренеров за сегодня и вчера (Zoom выкладывает расшифровку не сразу)."""
+    today = S.today_th()
+    for day in (today - dt.timedelta(days=1), today):
+        try:
+            async with _lock:
+                await trainers_day(day)
+        except Exception:  # noqa: BLE001
+            logger.exception("Тренеры: день %s не разобран", day.isoformat())
+
+
 async def _route_inbox(bot, day: dt.date, msg_id: int, text: str) -> None:
     slots = [s for s in sdb.slots_of_day(day.isoformat()) if s["status"] not in ("no_call", "skipped")]
     participants = S.parse_participants(await asyncio.to_thread(google.tab_values, S.TAB_PARTICIPANTS))
@@ -1269,5 +1346,6 @@ def register(application) -> None:
     jq = application.job_queue
     jq.run_daily(daily_job, time=dt.time(hour=SECRETARY_HOUR_UTC, minute=SECRETARY_MINUTE_UTC, tzinfo=dt.timezone.utc), name="secretary_daily")
     jq.run_repeating(diagnostics_job, interval=3600, first=120, name="secretary_diagnostics")
+    jq.run_repeating(trainers_job, interval=3600, first=300, name="secretary_trainers")
     jq.run_daily(morning_job, time=dt.time(hour=SECRETARY_MORNING_HOUR_UTC, minute=0, tzinfo=dt.timezone.utc), name="secretary_morning")
     logger.info("Секретарь созвонов включён: %02d:%02d UTC", SECRETARY_HOUR_UTC, SECRETARY_MINUTE_UTC)
