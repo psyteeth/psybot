@@ -204,3 +204,12 @@ def limit_exhausted_text(branch_label: str) -> str:
 
 
 RELATIONSHIP_LIMIT_TEXT = limit_exhausted_text("Отношения")
+
+
+# 04.12: ссылка на Zoom в «Исцеление отношений» на время эфиров тренера (bot/efir_link.py).
+# Пустой EFIR_ZOOM_URL — выключено.
+EFIR_ZOOM_URL = os.environ.get("EFIR_ZOOM_URL", "").strip()
+EFIR_CHAT_ID = os.environ.get("EFIR_CHAT_ID", "").strip() or RELATIONSHIPS_CHAT_ID
+EFIR_TRAINER = os.environ.get("EFIR_TRAINER", "АНТОН").strip().upper()
+EFIR_LEAD_MIN = int(os.environ.get("EFIR_LEAD_MIN", "5"))
+EFIR_GRACE_MIN = int(os.environ.get("EFIR_GRACE_MIN", "10"))

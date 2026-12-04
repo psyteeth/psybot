@@ -10,7 +10,7 @@ from telegram.ext import (
     filters,
 )
 
-from bot import author_questions, daily_report, db, secretary_bot
+from bot import author_questions, daily_report, db, efir_link, secretary_bot
 from bot.config import (
     ADMIN_CHAT_ID,
     DAILY_REPORT_HOUR_UTC,
@@ -52,6 +52,7 @@ def build_application():
     # «Секретарь созвонов»: ежедневная задача 09:00 UTC, кнопки и реплаи Антона (группы -3…-5),
     # посты тренеров из «Исцеления отношений». Выключен без SECRETARY_ENABLED=1.
     secretary_bot.register(application)
+    efir_link.register(application)
 
     application.add_handler(relationships.conv_handler)
     application.add_handler(teeth.conv_handler)

@@ -1,0 +1,182 @@
+"""Ссылка на созвон в чат «Исцеление отношений» на время эфиров Антона.
+
+04.12, просьба автора: когда в таблице «Эфиры школы Исцеления» у Антона стоят эфиры, бот кидает в
+чат «🔴🟡🟢 Созвон - здесь 🔫» со ссылкой на постоянный Zoom, а после созвона удаляет. Следующий блок
+эфиров через час — новая ссылка через час.
+
+Блок = подряд идущие слоты Антона одного дня (шаг 15 минут, одно пустое окно не рвёт блок).
+Пост — за EFIR_LEAD_MIN минут до первого слота, удаление — через EFIR_GRACE_MIN минут после конца
+последнего слота (слот = 15 минут). Если следующий блок начинается раньше, чем удалился бы пост,
+блоки склеиваются: пост не удаляется и не дублируется.
+
+Время в таблице — московское. Состояние (id поста, когда удалить) — в data/efir_link.json, чтобы
+рестарт посреди эфира не дал второй пост и не забыл удалить старый.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import html
+import json
+import logging
+import time
+from pathlib import Path
+
+from telegram import Update
+from telegram.constants import ParseMode
+from telegram.ext import CommandHandler, ContextTypes, filters
+
+from bot import secretary as S
+from bot.config import (
+    ADMIN_CHAT_ID,
+    EFIR_CHAT_ID,
+    EFIR_GRACE_MIN,
+    EFIR_LEAD_MIN,
+    EFIR_TRAINER,
+    EFIR_ZOOM_URL,
+    EFIRY_SPREADSHEET_ID,
+)
+
+logger = logging.getLogger(__name__)
+
+MSK = dt.timezone(dt.timedelta(hours=3))
+SLOT = dt.timedelta(minutes=15)
+BLOCK_GAP = dt.timedelta(minutes=30)  # 8:00 и 8:30 при пустом 8:15 — один блок
+STATE_PATH = Path(__file__).resolve().parent.parent / "data" / "efir_link.json"
+CACHE_SECONDS = 600
+
+_cache: dict = {"at": 0.0, "day": None, "slots": []}
+
+
+def link_text(url: str) -> str:
+    return f'🔴🟡🟢 Созвон - <b><u><a href="{html.escape(url, quote=True)}">здесь</a></u></b> 🔫'
+
+
+def windows(slots: list[S.Slot], day: dt.date, trainer: str, lead: dt.timedelta,
+            grace: dt.timedelta) -> list[tuple[dt.datetime, dt.datetime]]:
+    """[(когда постить, когда удалить)] на день, aware MSK; соседние окна склеены."""
+    times = sorted({s.time_msk for s in S.slots_for_day(slots, day, trainer=trainer)})
+    blocks: list[list[dt.datetime]] = []
+    for t in times:
+        at = dt.datetime.combine(day, t, tzinfo=MSK)
+        if blocks and at - blocks[-1][1] <= BLOCK_GAP:
+            blocks[-1][1] = at
+        else:
+            blocks.append([at, at])
+    out: list[tuple[dt.datetime, dt.datetime]] = []
+    for first, last in blocks:
+        post, delete = first - lead, last + SLOT + grace
+        if out and post <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], delete))
+        else:
+            out.append((post, delete))
+    return out
+
+
+def _load_slots(day: dt.date) -> list[S.Slot]:
+    if _cache["day"] == day and time.monotonic() - _cache["at"] < CACHE_SECONDS:
+        return _cache["slots"]
+    from bot.sheets import _build_client
+    client = _build_client()
+    if client is None:
+        raise RuntimeError("Google не настроен (GOOGLE_SERVICE_ACCOUNT_JSON)")
+    sh = client.open_by_key(EFIRY_SPREADSHEET_ID)
+    title = S.efiry_tab_title([ws.title for ws in sh.worksheets()], day)
+    slots = S.parse_efiry_grid(sh.worksheet(title).get_all_values(), day.year, day.month) if title else []
+    _cache.update(at=time.monotonic(), day=day, slots=slots)
+    return slots
+
+
+def _state() -> dict:
+    try:
+        return json.loads(STATE_PATH.read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def _save(state: dict) -> None:
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if state:
+        STATE_PATH.write_text(json.dumps(state, ensure_ascii=False))
+    else:
+        STATE_PATH.unlink(missing_ok=True)
+
+
+def _today_windows(now: dt.datetime) -> list[tuple[dt.datetime, dt.datetime]]:
+    day = now.astimezone(MSK).date()
+    lead, grace = dt.timedelta(minutes=EFIR_LEAD_MIN), dt.timedelta(minutes=EFIR_GRACE_MIN)
+    return windows(_load_slots(day), day, EFIR_TRAINER, lead, grace)
+
+
+async def tick(bot, now: dt.datetime | None = None) -> None:
+    now = now or dt.datetime.now(dt.timezone.utc)
+    state = _state()
+    read_ok = True
+    try:
+        current = next(((p, d) for p, d in _today_windows(now) if p <= now < d), None)
+    except Exception:  # noqa: BLE001 — таблица недоступна: старый пост всё равно удалим по сроку
+        logger.exception("efir_link: не прочитал таблицу эфиров")
+        current, read_ok = None, False
+
+    if state:
+        delete_at = dt.datetime.fromisoformat(state["delete_at"])
+        if current and dt.datetime.fromisoformat(state["post_at"]) <= current[0] < delete_at:
+            # Тот же (возможно, продлённый в таблице) блок — пост на месте, двигаем срок удаления.
+            if current[1] != delete_at:
+                state.update(post_at=current[0].isoformat(), delete_at=current[1].isoformat())
+                _save(state)
+            return
+        if now >= delete_at or (read_ok and current is None):
+            try:
+                await bot.delete_message(chat_id=state["chat_id"], message_id=state["message_id"])
+            except Exception:  # noqa: BLE001 — уже удалили руками / старше 48 ч
+                logger.warning("efir_link: не удалил пост %s", state.get("message_id"))
+            _save({})
+            state = {}
+    if current and not state:
+        msg = await bot.send_message(chat_id=int(EFIR_CHAT_ID), text=link_text(EFIR_ZOOM_URL),
+                                     parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        _save({"chat_id": msg.chat_id, "message_id": msg.message_id,
+               "post_at": current[0].isoformat(), "delete_at": current[1].isoformat()})
+        logger.info("efir_link: пост %s до %s", msg.message_id, current[1].isoformat())
+
+
+async def job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        await tick(context.bot)
+    except Exception:  # noqa: BLE001
+        logger.exception("efir_link: tick упал")
+
+
+async def efir_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/efir — окна ссылки на сегодня; /efir test — показать пост сюда, в личку."""
+    if context.args and context.args[0] == "test":
+        await update.effective_message.reply_text(link_text(EFIR_ZOOM_URL), parse_mode=ParseMode.HTML,
+                                                  disable_web_page_preview=True)
+        return
+    now = dt.datetime.now(dt.timezone.utc)
+    _cache["at"] = 0.0
+    try:
+        wins = _today_windows(now)
+    except Exception as e:  # noqa: BLE001
+        await update.effective_message.reply_text(f"Не прочитал таблицу эфиров: {e}")
+        return
+    if not wins:
+        text = f"Сегодня (МСК {now.astimezone(MSK):%d.%m}) эфиров {EFIR_TRAINER.title()} в таблице нет — ссылку не шлю."
+    else:
+        lines = [f"• {p.astimezone(MSK):%H:%M}–{d.astimezone(MSK):%H:%M} МСК" for p, d in wins]
+        text = "Ссылка в чат сегодня (пост → удаление):\n" + "\n".join(lines)
+    state = _state()
+    if state:
+        text += f"\n\nСейчас висит пост, удалю в {dt.datetime.fromisoformat(state['delete_at']).astimezone(MSK):%H:%M} МСК."
+    await update.effective_message.reply_text(text)
+
+
+def register(application) -> None:
+    if not (EFIR_ZOOM_URL and EFIR_CHAT_ID):
+        logger.info("Ссылка на эфиры выключена (EFIR_ZOOM_URL/EFIR_CHAT_ID)")
+        return
+    if ADMIN_CHAT_ID:
+        admin = filters.Chat(chat_id=int(ADMIN_CHAT_ID)) & filters.ChatType.PRIVATE
+        application.add_handler(CommandHandler("efir", efir_command, filters=admin), group=-6)
+    application.job_queue.run_repeating(job, interval=60, first=30, name="efir_link")
+    logger.info("Ссылка на эфиры включена: тренер %s, чат %s", EFIR_TRAINER, EFIR_CHAT_ID)
