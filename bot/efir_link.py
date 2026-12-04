@@ -5,7 +5,8 @@
 эфиров через час — новая ссылка через час.
 
 Блок = тренер в колонке B и строки с временем под ним (пустые тоже). Пост — в начало блока минута
-в минуту (EFIR_LEAD_MIN=0), удаление — через EFIR_LENGTH_MIN=59 минут (эфир 12:00 → 12:59). Блок
+в минуту (EFIR_LEAD_MIN=0), удаление — за EFIR_DELETE_BEFORE_END_MIN=1 минуту до конца эфира (конец = последняя строка блока +
+шаг между строками; 12:00–12:45 → удаление 12:59). Блок
 без записавшихся — без поста. Пересекающиеся окна склеиваются: пост не дублируется.
 Воскресенье — в чат «Психостоматология №1» (EFIR_SUNDAY_CHAT_ID), остальные дни — в «Исцеление
 отношений».
@@ -32,7 +33,7 @@ from bot.config import (
     ADMIN_CHAT_ID,
     EFIR_CHAT_ID,
     EFIR_SUNDAY_CHAT_ID,
-    EFIR_LENGTH_MIN,
+    EFIR_DELETE_BEFORE_END_MIN,
     EFIR_LEAD_MIN,
     EFIR_TRAINER,
     EFIR_ZOOM_URL,
@@ -103,16 +104,26 @@ def parse_blocks(values: list[list[str]], year: int, month: int) -> list[Block]:
     return sorted(blocks.values(), key=lambda b: (b.day, min(b.times)))
 
 
+def block_end(times: list[dt.time], day: dt.date) -> dt.datetime:
+    """Конец эфира: последняя строка блока + шаг между строками (обычно 15 мин; в воскресенье
+    7:07, 7:21 → шаг 14). Одна строка — 15 минут."""
+    ts = sorted(dt.datetime.combine(day, t, tzinfo=MSK) for t in set(times))
+    steps = [b - a for a, b in zip(ts, ts[1:])]
+    step = min(steps) if steps else dt.timedelta(minutes=15)
+    return ts[-1] + step
+
+
 def windows(blocks: list[Block], day: dt.date, trainer: str, lead: dt.timedelta,
-            length: dt.timedelta) -> list[tuple[dt.datetime, dt.datetime]]:
+            before_end: dt.timedelta) -> list[tuple[dt.datetime, dt.datetime]]:
     """[(когда постить, когда удалить)] на день, aware MSK. Блок без записавшихся пропускается.
-    Эфир 12:00 → пост 12:00, удаление 12:59 (length = 59 мин). Перекрытия склеиваются."""
+    Пост — в начало эфира, удаление — за before_end до его конца (8:00–8:45 → 8:00 и 8:59).
+    Перекрытия склеиваются."""
     out: list[tuple[dt.datetime, dt.datetime]] = []
     for b in blocks:
         if b.day != day or b.trainer != trainer or not b.names:
             continue
         first = dt.datetime.combine(day, min(b.times), tzinfo=MSK)
-        post, delete = first - lead, first + length
+        post, delete = first - lead, block_end(b.times, day) - before_end
         if out and post <= out[-1][1]:
             out[-1] = (out[-1][0], max(out[-1][1], delete))
         else:
@@ -151,8 +162,8 @@ def _save(state: dict) -> None:
 
 def _today_windows(now: dt.datetime) -> list[tuple[dt.datetime, dt.datetime]]:
     day = now.astimezone(MSK).date()
-    lead, length = dt.timedelta(minutes=EFIR_LEAD_MIN), dt.timedelta(minutes=EFIR_LENGTH_MIN)
-    return windows(_load_blocks(day), day, EFIR_TRAINER, lead, length)
+    lead, before_end = dt.timedelta(minutes=EFIR_LEAD_MIN), dt.timedelta(minutes=EFIR_DELETE_BEFORE_END_MIN)
+    return windows(_load_blocks(day), day, EFIR_TRAINER, lead, before_end)
 
 
 async def tick(bot, now: dt.datetime | None = None) -> None:
