@@ -211,5 +211,8 @@ RELATIONSHIP_LIMIT_TEXT = limit_exhausted_text("Отношения")
 EFIR_ZOOM_URL = os.environ.get("EFIR_ZOOM_URL", "").strip()
 EFIR_CHAT_ID = os.environ.get("EFIR_CHAT_ID", "").strip() or RELATIONSHIPS_CHAT_ID
 EFIR_TRAINER = os.environ.get("EFIR_TRAINER", "АНТОН").strip().upper()
-EFIR_LEAD_MIN = int(os.environ.get("EFIR_LEAD_MIN", "5"))
-EFIR_GRACE_MIN = int(os.environ.get("EFIR_GRACE_MIN", "10"))
+# 04.12, автор: ссылка — минута в минуту к началу блока, удаление через 59 минут (эфир 12:00 → 12:59).
+EFIR_LEAD_MIN = int(os.environ.get("EFIR_LEAD_MIN", "0"))
+EFIR_LENGTH_MIN = int(os.environ.get("EFIR_LENGTH_MIN", "59"))
+# Воскресный эфир идёт в чате «Психостоматология №1».
+EFIR_SUNDAY_CHAT_ID = os.environ.get("EFIR_SUNDAY_CHAT_ID", "").strip() or PSYTEETH_CHAT_ID

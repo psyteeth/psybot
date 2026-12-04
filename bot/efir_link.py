@@ -4,10 +4,11 @@
 чат «🔴🟡🟢 Созвон - здесь 🔫» со ссылкой на постоянный Zoom, а после созвона удаляет. Следующий блок
 эфиров через час — новая ссылка через час.
 
-Блок = подряд идущие слоты Антона одного дня (шаг 15 минут, одно пустое окно не рвёт блок).
-Пост — за EFIR_LEAD_MIN минут до первого слота, удаление — через EFIR_GRACE_MIN минут после конца
-последнего слота (слот = 15 минут). Если следующий блок начинается раньше, чем удалился бы пост,
-блоки склеиваются: пост не удаляется и не дублируется.
+Блок = тренер в колонке B и строки с временем под ним (пустые тоже). Пост — в начало блока минута
+в минуту (EFIR_LEAD_MIN=0), удаление — через EFIR_LENGTH_MIN=59 минут (эфир 12:00 → 12:59). Блок
+без записавшихся — без поста. Пересекающиеся окна склеиваются: пост не дублируется.
+Воскресенье — в чат «Психостоматология №1» (EFIR_SUNDAY_CHAT_ID), остальные дни — в «Исцеление
+отношений».
 
 Время в таблице — московское. Состояние (id поста, когда удалить) — в data/efir_link.json, чтобы
 рестарт посреди эфира не дал второй пост и не забыл удалить старый.
@@ -19,6 +20,7 @@ import html
 import json
 import logging
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from telegram import Update
@@ -29,7 +31,8 @@ from bot import secretary as S
 from bot.config import (
     ADMIN_CHAT_ID,
     EFIR_CHAT_ID,
-    EFIR_GRACE_MIN,
+    EFIR_SUNDAY_CHAT_ID,
+    EFIR_LENGTH_MIN,
     EFIR_LEAD_MIN,
     EFIR_TRAINER,
     EFIR_ZOOM_URL,
@@ -39,32 +42,77 @@ from bot.config import (
 logger = logging.getLogger(__name__)
 
 MSK = dt.timezone(dt.timedelta(hours=3))
-SLOT = dt.timedelta(minutes=15)
-BLOCK_GAP = dt.timedelta(minutes=30)  # 8:00 и 8:30 при пустом 8:15 — один блок
 STATE_PATH = Path(__file__).resolve().parent.parent / "data" / "efir_link.json"
 CACHE_SECONDS = 600
 
-_cache: dict = {"at": 0.0, "day": None, "slots": []}
+_cache: dict = {"at": 0.0, "day": None, "blocks": []}
 
 
 def link_text(url: str) -> str:
     return f'🔴🟡🟢 Созвон - <b><u><a href="{html.escape(url, quote=True)}">здесь</a></u></b> 🔫'
 
 
-def windows(slots: list[S.Slot], day: dt.date, trainer: str, lead: dt.timedelta,
-            grace: dt.timedelta) -> list[tuple[dt.datetime, dt.datetime]]:
-    """[(когда постить, когда удалить)] на день, aware MSK; соседние окна склеены."""
-    times = sorted({s.time_msk for s in S.slots_for_day(slots, day, trainer=trainer)})
-    blocks: list[list[dt.datetime]] = []
-    for t in times:
-        at = dt.datetime.combine(day, t, tzinfo=MSK)
-        if blocks and at - blocks[-1][1] <= BLOCK_GAP:
-            blocks[-1][1] = at
-        else:
-            blocks.append([at, at])
+def _chat(raw: str) -> int | str:
+    return int(raw) if raw.lstrip("-").isdigit() else raw
+
+
+def chat_for(post_at: dt.datetime) -> int | str:
+    """Воскресенье (по Москве) — чат психостоматологии, остальные дни — «Исцеление отношений»."""
+    if post_at.astimezone(MSK).weekday() == 6 and EFIR_SUNDAY_CHAT_ID:
+        return _chat(EFIR_SUNDAY_CHAT_ID)
+    return _chat(EFIR_CHAT_ID)
+
+
+@dataclass
+class Block:
+    """Блок тренера в одном дне: все строки с временем (и пустые), имена записавшихся."""
+    day: dt.date
+    trainer: str
+    times: list[dt.time] = field(default_factory=list)
+    names: list[str] = field(default_factory=list)
+
+
+def parse_blocks(values: list[list[str]], year: int, month: int) -> list[Block]:
+    """Сетка эфиров (как secretary.parse_efiry_grid), но блоками: тренер в колонке B открывает
+    блок, строки с временем ниже — его слоты, в том числе пустые («10:00 |  »)."""
+    block_row: dict[int, int] = {}
+    current = -1
+    for r in range(len(values)):
+        if S._cell(values, r, 1):
+            current = r
+        block_row[r] = current
+    blocks: dict[tuple[dt.date, int], Block] = {}
+    for r, row in enumerate(values):
+        for c in range(1, len(row)):
+            t = S._parse_time(S._cell(values, r, c))
+            if t is None:
+                continue
+            day = None
+            for rr in range(r, -1, -1):
+                day = S._parse_day(S._cell(values, rr, c - 1), year, month)
+                if day or S._cell(values, rr, 0).upper() in S.WEEKDAYS:
+                    break
+            if day is None or block_row[r] < 0:
+                continue
+            key = (day, block_row[r])
+            b = blocks.setdefault(key, Block(day, S._trainer_label(S._cell(values, block_row[r], 1))))
+            b.times.append(t)
+            name = S._cell(values, r, c + 1)
+            if name and not S._parse_time(name) and not S._parse_day(name, year, month):
+                b.names.extend(S.split_slot_names(name))
+    return sorted(blocks.values(), key=lambda b: (b.day, min(b.times)))
+
+
+def windows(blocks: list[Block], day: dt.date, trainer: str, lead: dt.timedelta,
+            length: dt.timedelta) -> list[tuple[dt.datetime, dt.datetime]]:
+    """[(когда постить, когда удалить)] на день, aware MSK. Блок без записавшихся пропускается.
+    Эфир 12:00 → пост 12:00, удаление 12:59 (length = 59 мин). Перекрытия склеиваются."""
     out: list[tuple[dt.datetime, dt.datetime]] = []
-    for first, last in blocks:
-        post, delete = first - lead, last + SLOT + grace
+    for b in blocks:
+        if b.day != day or b.trainer != trainer or not b.names:
+            continue
+        first = dt.datetime.combine(day, min(b.times), tzinfo=MSK)
+        post, delete = first - lead, first + length
         if out and post <= out[-1][1]:
             out[-1] = (out[-1][0], max(out[-1][1], delete))
         else:
@@ -72,18 +120,18 @@ def windows(slots: list[S.Slot], day: dt.date, trainer: str, lead: dt.timedelta,
     return out
 
 
-def _load_slots(day: dt.date) -> list[S.Slot]:
+def _load_blocks(day: dt.date) -> list[Block]:
     if _cache["day"] == day and time.monotonic() - _cache["at"] < CACHE_SECONDS:
-        return _cache["slots"]
+        return _cache["blocks"]
     from bot.sheets import _build_client
     client = _build_client()
     if client is None:
         raise RuntimeError("Google не настроен (GOOGLE_SERVICE_ACCOUNT_JSON)")
     sh = client.open_by_key(EFIRY_SPREADSHEET_ID)
     title = S.efiry_tab_title([ws.title for ws in sh.worksheets()], day)
-    slots = S.parse_efiry_grid(sh.worksheet(title).get_all_values(), day.year, day.month) if title else []
-    _cache.update(at=time.monotonic(), day=day, slots=slots)
-    return slots
+    blocks = parse_blocks(sh.worksheet(title).get_all_values(), day.year, day.month) if title else []
+    _cache.update(at=time.monotonic(), day=day, blocks=blocks)
+    return blocks
 
 
 def _state() -> dict:
@@ -103,8 +151,8 @@ def _save(state: dict) -> None:
 
 def _today_windows(now: dt.datetime) -> list[tuple[dt.datetime, dt.datetime]]:
     day = now.astimezone(MSK).date()
-    lead, grace = dt.timedelta(minutes=EFIR_LEAD_MIN), dt.timedelta(minutes=EFIR_GRACE_MIN)
-    return windows(_load_slots(day), day, EFIR_TRAINER, lead, grace)
+    lead, length = dt.timedelta(minutes=EFIR_LEAD_MIN), dt.timedelta(minutes=EFIR_LENGTH_MIN)
+    return windows(_load_blocks(day), day, EFIR_TRAINER, lead, length)
 
 
 async def tick(bot, now: dt.datetime | None = None) -> None:
@@ -133,7 +181,7 @@ async def tick(bot, now: dt.datetime | None = None) -> None:
             _save({})
             state = {}
     if current and not state:
-        msg = await bot.send_message(chat_id=int(EFIR_CHAT_ID), text=link_text(EFIR_ZOOM_URL),
+        msg = await bot.send_message(chat_id=chat_for(current[0]), text=link_text(EFIR_ZOOM_URL),
                                      parse_mode=ParseMode.HTML, disable_web_page_preview=True)
         _save({"chat_id": msg.chat_id, "message_id": msg.message_id,
                "post_at": current[0].isoformat(), "delete_at": current[1].isoformat()})
@@ -163,7 +211,7 @@ async def efir_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not wins:
         text = f"Сегодня (МСК {now.astimezone(MSK):%d.%m}) эфиров {EFIR_TRAINER.title()} в таблице нет — ссылку не шлю."
     else:
-        lines = [f"• {p.astimezone(MSK):%H:%M}–{d.astimezone(MSK):%H:%M} МСК" for p, d in wins]
+        lines = [f"• {p.astimezone(MSK):%H:%M}–{d.astimezone(MSK):%H:%M} МСК → {chat_for(p)}" for p, d in wins]
         text = "Ссылка в чат сегодня (пост → удаление):\n" + "\n".join(lines)
     state = _state()
     if state:
