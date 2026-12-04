@@ -231,6 +231,14 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(r["достоверность"], "неясно")
         self.assertEqual(r["на_сайт"], "нет")
         self.assertEqual(r["источник"], "созвон")
+        self.assertEqual(r["зуб"], "уточнить")
+        self.assertEqual(r["техника"], "уточнить")
+
+    def test_calibration_tooth_and_technique(self):
+        r, _ = S.finalize_calibration({"точка_А": "a", "техника": "Чужая_дудка"}, date(2026, 12, 4), "@x", "созвон", "43")
+        self.assertEqual((r["зуб"], r["техника"]), ("43", "чужая_дудка"))
+        r, _ = S.finalize_calibration({"точка_А": "a", "зуб": "все", "техника": "второсортная"}, date(2026, 12, 4), "@x", "созвон", "43")
+        self.assertEqual((r["зуб"], r["техника"]), ("все", "уточнить"))
 
     def test_build_extraction_questions(self):
         p = S.Participant(3, {"ник_tg": "@glafira_g", "имя": "Глафира"})

@@ -58,7 +58,18 @@ PARTICIPANT_COLUMNS = [
 ]
 CALIBRATION_COLUMNS = [
     "дата", "ник_tg", "название", "адресат_роль", "точка_А", "точка_АА", "точка_Б",
-    "названия_точек", "источник", "достоверность", "на_сайт",
+    "названия_точек", "источник", "достоверность", "на_сайт", "зуб", "техника",
+]
+# Ключи техник — строка 2 листа «Техники» (столбец «техника» в «Калибровках»); неясно — «уточнить».
+TECHNIQUES = [
+    "дофаминовая_ID", "опасная_ID", "зачем_зуб", "залупа", "мне_ок", "стараться_триггерить", "чужая_дудка",
+    "счастливый_грустный_зуб", "мозг_АБ", "скрытая_цель", "образ_поведение", "биосмысл", "баланс_дентина",
+    "ответ_на_атаку", "слова_для_СП", "супер_решение", "потребность", "разрушившая_восстановившая", "шелест_губ",
+    "лучший_СП", "эго_или_зуб", "источники_состояний", "рост_СП", "больное_место", "противоречие",
+    "черная_белая_энергия", "слова_не_говорю", "чудо", "сп_не_ведет", "позитивное_изменение",
+    "жизнь_присоединиться", "шлюха_тела", "обуславливай", "только_давать", "бабки_как", "деньги_хотят",
+    "без_тебя_не_могу", "если_я", "развилка", "вклад", "роли", "даю_получаю", "доминанта_челюсти",
+    "слова_восстановят",
 ]
 COMMUNICATION_COLUMNS = [
     "id", "дата", "ник_tg", "адресат_роль", "лицо_адресата", "фраза_адресата", "ответ_А",
@@ -887,9 +898,15 @@ def has_both_paths(row: dict) -> bool:
 _HANDLE_RE = re.compile(r"@[A-Za-z0-9_]{3,}")
 
 
-def finalize_calibration(row: dict, day: date, nick: str, default_source: str) -> tuple[dict, list[str]]:
+UNKNOWN_TECH = "уточнить"
+
+
+def finalize_calibration(row: dict, day: date, nick: str, default_source: str, tooth: str = "") -> tuple[dict, list[str]]:
     r = {c: sanitize_cell(row.get(c, "")) for c in CALIBRATION_COLUMNS}
     questions = []
+    r["зуб"] = r["зуб"].strip() or tooth.strip() or UNKNOWN_TECH
+    tech = r["техника"].strip()
+    r["техника"] = next((t for t in TECHNIQUES if t.lower() == tech.lower()), UNKNOWN_TECH)
     r["дата"] = r["дата"].strip() or fmt_date(day)
     if nick:
         r["ник_tg"] = nick
@@ -1078,7 +1095,8 @@ def build_extraction(data: dict, day: date, participant: Participant | None, def
             continue
         if not any(str(raw.get(k) or "").strip() for k in ("точка_А", "точка_Б", "точка_АА")):
             continue
-        row, q = finalize_calibration(raw, day, nick, default_source)
+        tooth = participant.fields.get("главный_зуб", "") if participant else ""
+        row, q = finalize_calibration(raw, day, nick, default_source, tooth)
         ex.calibrations.append(row)
         ex.questions += q
     for raw in data.get("коммуникации") or []:
