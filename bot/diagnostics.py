@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import quote
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -24,6 +25,34 @@ from bot import secretary as S
 
 STATUS_NEW = "после_диагностики"
 UNKNOWN = "уточнить"
+
+# Сайт «Психостоматология вживую»: карточка человека — LIVE_SITE#p=<персонаж>.
+LIVE_SITE = "https://live.psyteeth.ru/"
+# ники персонажей — те же списки, что у сайта (psylive/apps_script/live.gs, POOLS).
+# Новичок после диагностики известен только по @нику, пол не знаем → нейтральные «u», потом f/m.
+POOLS = {
+  "f": [
+    "Паулетта", "Хуетта", "Жоржетта", "Розетта", "Мариэтта", "Бернадетта", "Кончита", "Пепита", "Хуанита",
+    "Николетта", "Лауретта", "Каролетта", "Мерседес", "Габриэлла", "Анхелита", "Долорес", "Эсмеральда",
+    "Пилар", "Химена", "Лупита", "Марисоль", "Росита", "Палома", "Консуэла", "Хосефина", "Эсперанса",
+    "Флоренсия", "Касандра", "Лусия", "Соледад", "Ампаро", "Аурелия", "Беатрис", "Кармелита", "Клементина",
+    "Доминга", "Эулалия", "Фелисидад", "Грасиела", "Исабелита", "Хасинта", "Леонор", "Макарена", "Нативидад",
+    "Перлита", "Ремедиос", "Сусанита", "Тринидад", "Урсулина", "Ханита", "Жозефина", "Фернанда", "Чикита",
+    "Пакита", "Ракель", "Марибель", "Милана",
+  ],
+  "m": [
+    "Хуанито", "Педрито", "Панчо", "Рикардо", "Лоренцо", "Густаво", "Бенито", "Родриго", "Сантьяго",
+    "Фернандо", "Альфонсо", "Эрнесто", "Мигелито", "Хорхе", "Диего", "Рамон", "Эмилио", "Фелипе", "Гонсало",
+    "Игнасио", "Хоакин", "Леандро", "Мануэло", "Начо", "Орасио", "Пако", "Рафаэль", "Тито", "Умберто",
+    "Висенте", "Хавьер", "Альберто", "Карлито", "Эстебан", "Фаусто", "Херардо", "Исидро", "Хасинто",
+    "Лусиано", "Марсело", "Норберто", "Октавио", "Пруденсио", "Кирино", "Рамиро", "Сальвадор", "Теодоро",
+    "Уго", "Вальдо", "Хенаро", "Аурелио", "Бальтасар", "Касимиро", "Доминго", "Энрике", "Фабрисио", "Гаспар",
+  ],
+  "u": [
+    "Санчес", "Гонсалес", "Родригес", "Мендес", "Лопес", "Перес", "Мартинес", "Эрнандес", "Рамирес",
+    "Торрес", "Флорес", "Ривера", "Гомес", "Диас", "Крус", "Моралес", "Ортис", "Гутьеррес", "Чавес", "Рамос",
+  ],
+}
 DIAG_SPREADSHEET_ID = "169GEIC2ZXFzx0s5Foe9QfLk_YL5U-_1pAvt-Y4i9iyc"
 DIAG_SHEET_GID = 2032919154
 
@@ -112,11 +141,14 @@ class Plan:
     card_fill: dict | None = None         # колонка → текст для существующей карточки (только пустые/«уточнить»)
     card_row: int | None = None           # номер строки карточки в листе (1-based)
     who_label: str = ""
+    persona: str = ""                     # ник персонажа на сайте → ссылка на карточку
     existing: bool = False                # человек уже в «Участниках»
     unknown_person: bool = False          # ни ника, ни совпадения по имени — не заводим
 
 
-def plan(d: Diagnosis, participants: list[S.Participant], card_values: list[list[str]]) -> Plan:
+def plan(d: Diagnosis, participants: list[S.Participant], card_values: list[list[str]],
+         site_names: list[str] | tuple = ()) -> Plan:
+    """site_names — ники, уже занятые на сайте (data/live.json), чтобы новому персонажу не дать чужой."""
     p = Plan()
     nick = d.nick
     person = None
@@ -133,8 +165,14 @@ def plan(d: Diagnosis, participants: list[S.Participant], card_values: list[list
     p.existing = person is not None
     p.who_label = nick or d.who
     if person is None:
+        taken = [(x.fields.get("персонаж") or "").strip() for x in participants] + list(site_names)
+        p.persona = free_persona(taken)
         p.participant_row = {"ник_tg": nick, "зубы": d.tooth, "главный_зуб": d.tooth,
                              "статус": STATUS_NEW, "показ_на_сайте": "да"}
+        if p.persona:
+            p.participant_row["персонаж"] = p.persona
+    else:
+        p.persona = (person.fields.get("персонаж") or "").strip().strip("—-").strip()
     fields = {"триггер": d.trigger, "точка_А": d.point_a, "точка_Б": d.point_b}
     key_nick = nick or (person.name if person else d.who)
     i = card_index(card_values, key_nick, d.tooth)
@@ -148,6 +186,20 @@ def plan(d: Diagnosis, participants: list[S.Participant], card_values: list[list
         if fill:
             p.card_fill, p.card_row = fill, i + 1
     return p
+
+
+def free_persona(taken) -> str:
+    """Первый свободный ник: сначала нейтральные, потом женские и мужские."""
+    busy = {S.norm(n) for n in taken if n}
+    for g in ("u", "f", "m"):
+        for n in POOLS[g]:
+            if S.norm(n) not in busy:
+                return n
+    return ""
+
+
+def card_link(persona: str) -> str:
+    return LIVE_SITE + "#p=" + quote(persona) if persona else ""
 
 
 def card_index(values: list[list[str]], nick: str, tooth: str) -> int | None:

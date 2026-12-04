@@ -1163,11 +1163,22 @@ async def admin_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 # ================================================================ новички после диагностики
 
+def _site_names() -> list[str]:
+    """Ники персонажей, которые сейчас на сайте (data/live.json); не прочитали — пусто."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(D.LIVE_SITE + "data/live.json", timeout=10) as r:
+            return [str(p.get("n") or "") for p in json.load(r).get("people", [])]
+    except Exception:  # noqa: BLE001
+        logger.warning("Секретарь: live.json не прочитан — свободный персонаж только по «Участникам»")
+        return []
+
+
 async def onboard(bot, d: "D.Diagnosis", source: str) -> str:
     """Одна диагностика → записи в таблицу + короткий отчёт Антону. Возвращает отчёт."""
     participants = S.parse_participants(await asyncio.to_thread(google.tab_values, S.TAB_PARTICIPANTS))
     cards = await asyncio.to_thread(google.cards)
-    plan = D.plan(d, participants, cards)
+    plan = D.plan(d, participants, cards, await asyncio.to_thread(_site_names))
     if plan.unknown_person:
         text = (f"🦷 Диагностика ({source}): «{plan.who_label}», зуб {d.tooth} — ника нет и в «Участниках» не нашёл. "
                 "Не завожу. Перешли сообщение Анализатора с @ником — заведу.")
@@ -1185,6 +1196,9 @@ async def onboard(bot, d: "D.Diagnosis", source: str) -> str:
         else:
             parts.append("карточка зуба уже заполнена")
         text = f"🦷 Диагностика ({source}): {plan.who_label}, зуб {d.tooth} — " + "; ".join(parts) + "."
+        link = D.card_link(plan.persona)
+        text += (f"\nКарточка на сайте ({plan.persona}): {link}" + ("\n(появится после ближайшего обновления сайта, до часа)" if plan.participant_row else "")
+                 if link else "\nСсылки на карточку нет: у человека в «Участниках» пустой «персонаж».")
     sdb.mark_diag([d.key])
     await _send(bot, text)
     logger.info("Секретарь: диагностика обработана (%s, новый=%s)", source, bool(plan.participant_row))

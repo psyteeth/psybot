@@ -60,6 +60,20 @@ class DiagnosticsTests(unittest.TestCase):
         p = D.plan(D.Diagnosis(who="Незнакомка Иванова", tooth="11"), participants("@old_one"), CARDS)
         self.assertTrue(p.unknown_person)
 
+    def test_new_person_gets_free_persona_and_link(self):
+        ps = participants("@old_one")
+        ps[0].fields["персонаж"] = D.POOLS["u"][0]
+        p = D.plan(D.parse_analyzer(ANALYZER), ps, CARDS, site_names=[D.POOLS["u"][1]])
+        self.assertEqual(p.persona, D.POOLS["u"][2])
+        self.assertEqual(p.participant_row["персонаж"], p.persona)
+        self.assertEqual(D.card_link("Лусия"), "https://live.psyteeth.ru/#p=%D0%9B%D1%83%D1%81%D0%B8%D1%8F")
+
+    def test_existing_person_link_uses_table_persona(self):
+        ps = participants("@old_one")
+        ps[0].fields["персонаж"] = "Паулетта"
+        p = D.plan(D.Diagnosis(who="@old_one", tooth="21", trigger="т"), ps, CARDS)
+        self.assertEqual(p.persona, "Паулетта")
+
     def test_from_sheet(self):
         vals = [["Timestamp", "Email", "Номер зуба", "Ник", "что", "страшное", "охуенное"],
                 ["12/3/2026 8:00:00", "", "зуб 46", "@neo_n", "", "А-текст", "Б-текст"],
