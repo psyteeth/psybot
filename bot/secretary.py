@@ -334,6 +334,20 @@ def same_name(a: str, b: str) -> bool:
     return any(a in g and b in g for g in DIMINUTIVES)
 
 
+_INITIAL_LAT = dict(zip("абвгдезийклмнопрстуфхцыэ", "abvgdezijklmnoprstufhcye")) | {
+    "ж": "zh", "ч": "ch", "ш": "sh", "щ": "sch", "ю": "yu", "я": "ya"}
+
+
+def _initial_fits(letter: str, p: Participant) -> bool:
+    """Буква после имени в сетке эфиров — первая буква персонажа или части ника после «_»."""
+    persona = _tokens(p.fields.get("персонаж", ""))
+    if persona and persona[0].startswith(letter):
+        return True
+    lat = _INITIAL_LAT.get(letter, letter)
+    parts = [x for x in norm(p.nick).lstrip("@").split("_")[1:] if x]
+    return any(x.startswith(lat) for x in parts)
+
+
 @dataclass
 class Match:
     status: str  # ok / ambiguous / none
@@ -369,6 +383,8 @@ def match_participant(efiry_name: str, participants: list[Participant]) -> Match
     if len(hits) > 1 and len(toks) > 1:
         rest = toks[1:]
         narrowed = [p for p in hits if any(t in _tokens(p.name)[1:] for t in rest)]
+        if not narrowed:  # «Аня Х»: буква — начало персонажа (Хуанита) или части ника (@ania_ha)
+            narrowed = [p for p in hits if any(len(t) == 1 and _initial_fits(t, p) for t in rest)]
         if narrowed:
             hits = narrowed
     if not hits:  # «Янинка» → Янина, «Гульгназ» → Гульназ: -ка, падеж, одна опечатка

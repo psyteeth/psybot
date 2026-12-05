@@ -117,6 +117,16 @@ class MatchTests(unittest.TestCase):
     def test_none(self):
         self.assertEqual(S.match_participant("Фекла", self.ps).status, "none")
 
+    def test_initial_narrows_namesakes(self):
+        rows = [S.PARTICIPANT_COLUMNS, [""] * 18,
+                ["@glasha_ha", "Глаша", "Хризантема", "ж"] + [""] * 14,
+                ["@Glafira_coach", "Глафира", "Паулетта", "ж"] + [""] * 14,
+                ["@glafira77", "Глафира", "", "ж"] + [""] * 14]
+        ps = S.parse_participants(rows)
+        self.assertEqual(S.match_participant("Глаша Х", ps).participant.nick, "@glasha_ha")  # персонаж
+        self.assertEqual(S.match_participant("Глаша Ц", ps).participant.nick, "@Glafira_coach")  # ник _coach
+        self.assertEqual(S.match_participant("Глаша Б", ps).status, "ambiguous")
+
 
 class TranscriptTests(unittest.TestCase):
     def test_recording_name(self):
