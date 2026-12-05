@@ -51,6 +51,26 @@ class TrainerOfTests(unittest.TestCase):
 
 
 class PiecesTests(unittest.TestCase):
+    def test_group_efir_interleaved(self):
+        text = "\n".join([
+            "[19:01:00] Анна: привет", "[19:01:10] Яна: и я тут", "[19:02:00] Гуля: Аня, что у тебя?",
+            "[19:02:10] Анна: свекровь", "[19:02:20] Гуля: что чувствуешь?", "продолжение мысли",
+            "[19:03:00] Яна: а у меня муж", "[19:03:10] Гуля: Яна, расскажи", "[19:04:00] Анна: ещё про свекровь",
+            "[19:04:10] Гуля: да, Аня",
+        ])
+        got = T.dialogues(text, {0: {"Анна"}, 1: {"Яна"}}, "Гуля")
+        self.assertEqual(got[0].splitlines(), ["[19:01:00] Анна: привет", "[19:02:10] Анна: свекровь",
+                                                "[19:02:20] Гуля: что чувствуешь?", "продолжение мысли",
+                                                "[19:04:00] Анна: ещё про свекровь", "[19:04:10] Гуля: да, Аня"])
+        self.assertEqual(got[1].splitlines(), ["[19:01:10] Яна: и я тут", "[19:02:00] Гуля: Аня, что у тебя?",
+                                                "[19:03:00] Яна: а у меня муж", "[19:03:10] Гуля: Яна, расскажи"])
+
+    def test_find_participant_by_similar_name(self):
+        ps = [S.Participant(5, {"ник_tg": "@Irralvova", "имя": "Ира", "персонаж": "Уставашка"}),
+              S.Participant(6, {"ник_tg": "@krosman_k", "имя": "Ксюха", "персонаж": "Ариэль"})]
+        p = T.find_participant("Ирра", ps)
+        self.assertEqual(p.nick if p else None, "@Irralvova")
+
     def test_split_by_name_and_unknown_voice(self):
         text = lines(19, 0, [("Гульназ", 20), ("Оля Петрова", 15), ("Гульназ", 20), ("iPhone", 12), ("Гульназ", 10)])
         tr = S.Transcript(file="Zoom 04.12 19-00", start_th=datetime(2026, 12, 4, 19, 0), duration_sec=40 * 60, text=text)

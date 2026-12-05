@@ -1247,8 +1247,7 @@ async def trainers_day(day: dt.date) -> dict[str, int]:
             key = "trainer:" + piece.key
             if sdb.diag_seen(key) or len(piece.text) < 300:
                 continue
-            m = S.match_participant(piece.who, participants)
-            participant = m.participant if m.status == "ok" else None
+            participant = T.find_participant(piece.who, participants)
             try:
                 raw = await llm._ask(T.SYSTEM_PROMPT, f"Тренер: {trainer.capitalize()}\n\n{piece.text}", MODEL_SONNET, max_tokens=1500)
                 data = S.parse_llm_json(raw)

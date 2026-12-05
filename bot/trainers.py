@@ -59,6 +59,32 @@ class Piece:
     key: str              # файл записи + кто — чтобы не писать дважды
 
 
+def dialogues(text: str, groups: dict, host: str) -> dict:
+    """Групповой эфир: тренер говорит то с одним, то с другим, участники перемешаны по времени.
+    Кусок участника — его реплики и реплики тренера, сказанные после них, пока не заговорил другой
+    участник. Строки без подписи идут вместе с предыдущей репликой."""
+    owner = {sp: key for key, names in groups.items() for sp in names}
+    out: dict = {key: [] for key in groups}
+    current = None   # с кем сейчас говорит тренер
+    last = None      # кому досталась прошлая строка
+    for line in text.splitlines():
+        sp = S.speaker_of_line(line)
+        if not sp:
+            if last is not None:
+                out[last].append(line)
+            continue
+        if sp in owner:
+            current = owner[sp]
+            last = current
+        elif sp == host and current is not None:
+            last = current
+        else:
+            last = None
+            continue
+        out[last].append(line)
+    return {key: "\n".join(lines) for key, lines in out.items() if lines}
+
+
 def pieces(tr: S.Transcript, slots: list[S.Slot]) -> list[Piece]:
     """Запись тренера → куски по участникам. slots — слоты этого тренера в этот день."""
     def who_of(i: int, sp: str) -> bool:
@@ -74,7 +100,7 @@ def pieces(tr: S.Transcript, slots: list[S.Slot]) -> list[Piece]:
     for k, sp in enumerate(plan.unknown):
         groups[-(k + 1)] = {sp}  # неузнанный голос — отрицательный ключ
     out = []
-    for key, text in S.split_by_speakers(tr.text, groups).items():
+    for key, text in dialogues(tr.text, groups, plan.host).items():
         if key >= 0:
             s, who = slots[key], slots[key].name
         else:
@@ -96,6 +122,28 @@ SYSTEM_PROMPT = """Ты — секретарь школы психостомат
 - "фразы": 1–2 характерные фразы тренера и/или участника, дословно, через « / »;
 - "зуб": номер зуба FDI, если звучит, иначе "".
 Пиши коротко, живым языком, без диагнозов. Не выдумывай: чего нет в записи — "уточнить"."""
+
+
+def find_participant(who: str, participants: list[S.Participant]) -> S.Participant | None:
+    """Участник по имени из сетки («Ирра» → Ира с ником @Irralvova): сначала обычное сопоставление,
+    потом похожесть на имя/персонажа/ник — если подходит ровно один."""
+    m = S.match_participant(who, participants)
+    if m.status == "ok":
+        return m.participant
+    hits = [p for p in participants
+            if S.speaker_matches(who, [n for n in (p.name, p.fields.get("персонаж", "")) if n], p.nick or "")]
+    if not hits:  # «Ирра» и ник @Irralvova: имя латиницей — начало ника
+        lat = _translit(S.norm(who).split()[0]) if S.norm(who).split() else ""
+        hits = [p for p in participants if len(lat) >= 3 and p.nick and S.norm(p.nick).lstrip("@").startswith(lat)]
+    return hits[0] if len(hits) == 1 else None
+
+
+_LAT = dict(zip("абвгдеёзийклмнопрстуфхцы", "abvgdeezijklmnoprstufhcy")) | {
+    "ж": "zh", "ч": "ch", "ш": "sh", "щ": "sch", "ю": "yu", "я": "ya", "ь": "", "ъ": "", "э": "e"}
+
+
+def _translit(s: str) -> str:
+    return "".join(_LAT.get(ch, ch) for ch in s.lower())
 
 
 def row_for(piece: Piece, data: dict, participant: S.Participant | None, tr: S.Transcript) -> dict:
