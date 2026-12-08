@@ -1163,16 +1163,10 @@ def build_extraction(data: dict, day: date, participant: Participant | None, def
         row, q = finalize_communication(raw, day, nick, default_source)
         ex.communications.append(row)
         ex.questions += q
-        if not has_both_paths(row):
-            missing = "ответа из Б" if row["ответ_А"].strip() else "ответа из А"
-            role = row["адресат_роль"].strip() or "адресат не ясен"
-            ex.questions.append(f"Коммуникация «{role}»: нет {missing} — на сайт не пойдёт, пока не будет обоих путей.")
+        # без одного из путей на сайт не пойдёт (на_сайт = «нет») — Антона об этом не спрашиваем
     prow = data.get("участник")
-    if isinstance(prow, dict) and any(str(v).strip() for v in prow.values()):
-        if participant:
-            ex.questions.append("Участник уже есть в таблице — строку «Участники» не добавляю; что поменять в ней, напиши сам.")
-        else:
-            ex.participant_row = finalize_participant(prow)
+    if isinstance(prow, dict) and any(str(v).strip() for v in prow.values()) and not participant:
+        ex.participant_row = finalize_participant(prow)
     if not participant and (ex.calibrations or ex.communications):
         new_nick = (ex.participant_row or {}).get("ник_tg", "").strip()
         if new_nick:
@@ -1202,6 +1196,27 @@ def plural(n: int, one: str, few: str, many: str) -> str:
 SOURCE_LABELS = {"запись": "запись", "чат": "пост в чате", "личка": "твои заметки", "блок": "блок из Claude-чата"}
 
 
+MAX_QUESTIONS = 2  # не больше двух вопросов Антону на человека
+
+
+def dictated_nicks(day: date, *tabs: list[list[str]]) -> set[str]:
+    """Ники (без «@», в нижнем регистре), по которым в листах уже есть строки с датой дня —
+    Антон надиктовал их сам, бот этот слот не разбирает и ни о чём не спрашивает."""
+    want = fmt_date(day)
+    out = set()
+    for values in tabs:
+        if not values:
+            continue
+        header = [h.strip() for h in values[0]]
+        if "ник_tg" not in header or "дата" not in header:
+            continue
+        ni, di = header.index("ник_tg"), header.index("дата")
+        for row in values[1:]:
+            if len(row) > max(ni, di) and row[di].strip() == want and row[ni].strip():
+                out.add(row[ni].strip().lstrip("@").lower())
+    return out
+
+
 MARK_OK, MARK_WARN, MARK_NONE = "✅", "⚠️", "▫️"
 DAY_LEGEND = "🎙 запись · 💬 заметка · 📖 история"
 
@@ -1226,6 +1241,9 @@ def day_list_text(day: date, items: list[DayItem]) -> str:
             continue
         if it.status == "skipped":
             lines.append(f"⏭ {it.name} {it.hhmm} — пропущено")
+            continue
+        if it.status == "dictated":
+            lines.append(f"{MARK_OK} {it.name} {it.hhmm} — надиктовано")
             continue
         rec = {"ok": MARK_OK, "other": MARK_WARN}.get(it.rec, MARK_NONE)
         story = {"full": MARK_OK, "partial": MARK_WARN}.get(it.story, MARK_NONE)
@@ -1338,7 +1356,7 @@ def story_text(name: str, gender: str, communications: list[dict], calibrations:
         out += [p for p in portrait.split("\n") if p.strip()]
     if calibrations:
         out.append(f"\n＋ {calibrations} {plural(calibrations, 'калибровка', 'калибровки', 'калибровок')}")
-    qs = [_q(q, 160) for q in (questions or []) if q][:3]
+    qs = [_q(q, 160) for q in (questions or []) if q][:MAX_QUESTIONS]
     if qs:
         out.append("")
         out += [f"❓ {q}" for q in qs]

@@ -301,9 +301,26 @@ async def refresh_day(day: dt.date, until_msk: dt.time | None) -> tuple[list, li
                 sdb.update_slot(sid, match=m.status, nick=p.nick if p else "", part_row=p.row if p else None)
         row = sdb.get_slot(sid)
         jstatus = journal.get((s.hhmm, _participant_key(row)))
-        final = {"добавлено": "added", "не добавлять": "declined", "не было": "no_call", "пропущено": "skipped"}.get(jstatus or "")
+        final = {"добавлено": "added", "не добавлять": "declined", "не было": "no_call", "пропущено": "skipped",
+                 "надиктовано": "dictated"}.get(jstatus or "")
         if final and row["status"] not in sdb.FINAL_STATUSES:
             sdb.update_slot(sid, status=final)
+
+    # Антон после эфира сам диктует строки (Калибровки / Коммуникации с ником и датой дня) —
+    # такой слот не разбираем и ни о чём не спрашиваем: «✅ надиктовано» в списке и в журнале.
+    dictated = S.dictated_nicks(
+        day,
+        await asyncio.to_thread(google.tab_values, S.TAB_CALIBRATIONS),
+        await asyncio.to_thread(google.tab_values, S.TAB_COMMUNICATIONS),
+    )
+    for sid in ids:
+        row = sdb.get_slot(sid)
+        if row["match"] == "ok" and row["nick"] and row["nick"].strip().lstrip("@").lower() in dictated:
+            sdb.close_dictated(dkey, row["nick"])
+    to_journal = {sid for sid in ids if sdb.get_slot(sid)["status"] == "dictated"
+                  and (sdb.get_slot(sid)["time_msk"], _participant_key(sdb.get_slot(sid))) not in journal}
+    if to_journal:
+        await _journal_finished(day, to_journal, "надиктовано")
 
     # Слот, которого больше нет в таблице эфиров (ячейку поправили — «Яна, Ксения» стали двумя слотами),
     # пустой и не разобранный — убираем, чтобы не висел ❓ в списках и напоминаниях.
@@ -573,7 +590,8 @@ async def extract_slot(slot_id: int, participants: list[S.Participant] | None = 
             portrait, pq = None, []
         if portrait:
             drafts.append((S.TAB_CARDS, portrait))
-        ex.questions = (pq + ex.questions)[:5]
+        ex.questions = pq + ex.questions
+    ex.questions = ex.questions[:S.MAX_QUESTIONS]
     sdb.replace_drafts(slot_id, drafts)
     sdb.replace_questions(slot_id, ex.questions)
     sdb.update_slot(slot_id, status="extracted", report_msg_id=None)
@@ -640,14 +658,9 @@ async def _build_portrait(participant: S.Participant, materials: list, ex: S.Ext
     text = S.finalize_portrait(await llm._ask(PORTRAIT_PROMPT, user, MODEL_SONNET, max_tokens=3000))
     if not text:
         return None, []
-    qs = []
-    names = [S._tokens(p.name)[0] for p in participants if S._tokens(p.name)]
-    hits = S.name_words(text, names)
-    if hits:
-        qs.append(f"В портрете похоже на имя: {', '.join(hits[:3])} — сайт такой текст выкинет. Поправь ответом.")
-    if not cards:
-        qs.append("Карточки в «Карточках» нет — при «Добавить» заведу строку: ник, зуб, портрет.")
-    return {"ник_tg": nick, "зуб": tooth, "портрет_зуба": text}, qs
+    # механических вопросов («похоже на имя», «карточки нет — заведу») Антону не шлём:
+    # имена сайт и так выкидывает, карточка заводится при «Добавить».
+    return {"ник_tg": nick, "зуб": tooth, "портрет_зуба": text}, []
 
 
 async def process_pending(day: dt.date, participants=None) -> int:
@@ -751,7 +764,8 @@ async def send_summary(bot, day: dt.date, participants: list[S.Participant] | No
         qs = [q["text"] for q in sdb.questions_of_slot(s["id"], open_only=True)]
         gender = (p.fields.get("пол") if p else "") or ""
         portrait = next((sdb.draft_row(d).get("портрет_зуба", "") for d in drafts if d["sheet"] == S.TAB_CARDS), "")
-        text = S.story_text(s["name"], gender, com, cal, qs, portrait)
+        text = (f"По {S.dative(s['name'], gender)} ты ничего не говорил — вот что нашёл в записи.\n\n"
+                + S.story_text(s["name"], gender, com, cal, qs, portrait))
         m = await _send(bot, text, reply_markup=_kb([[
             ("Добавить", f"sec:sadd:{s['id']}"), ("Изменить", f"sec:sedit:{s['id']}"), ("Не добавлять", f"sec:sdrop:{s['id']}"),
         ]]))
@@ -902,7 +916,8 @@ async def _journal_finished(day: dt.date, slot_ids: set[int], status_override: s
         com = sum(1 for d in done if d["sheet"] == S.TAB_COMMUNICATIONS)
         prow = "да" if any(d["sheet"] == S.TAB_PARTICIPANTS for d in done) else ""
         if status_override:
-            status, new_status = status_override, {"не добавлять": "declined", "не было": "no_call", "пропущено": "skipped"}[status_override]
+            status, new_status = status_override, {"не добавлять": "declined", "не было": "no_call", "пропущено": "skipped",
+                                                   "надиктовано": "dictated"}[status_override]
         elif done:
             status, new_status = "добавлено", "added"
         else:

@@ -96,7 +96,27 @@ CREATE TABLE IF NOT EXISTS sec_speakers (
 );
 """
 
-FINAL_STATUSES = ("added", "declined", "no_call", "skipped")
+FINAL_STATUSES = ("added", "declined", "no_call", "skipped", "dictated")
+
+
+def close_dictated(day: str, nick: str) -> list[int]:
+    """Антон сам надиктовал строки по этому человеку за этот день: незакрытые слоты с его ником
+    → «dictated», неотправленные черновики → «skipped», открытые вопросы снимаются.
+    Возвращает id закрытых слотов. Ник сравнивается без регистра и «@»."""
+    want = (nick or "").strip().lstrip("@").lower()
+    if not want:
+        return []
+    closed = []
+    with get_conn() as conn:
+        rows = conn.execute("SELECT id, nick, status FROM sec_slots WHERE day = ?", (day,)).fetchall()
+        for r in rows:
+            if (r["nick"] or "").strip().lstrip("@").lower() != want or r["status"] in FINAL_STATUSES:
+                continue
+            conn.execute("UPDATE sec_slots SET status = 'dictated' WHERE id = ?", (r["id"],))
+            conn.execute("UPDATE sec_drafts SET status = 'skipped' WHERE slot_id = ? AND status = 'pending'", (r["id"],))
+            conn.execute("DELETE FROM sec_questions WHERE slot_id = ? AND answer IS NULL", (r["id"],))
+            closed.append(r["id"])
+    return closed
 
 
 MIGRATIONS = [

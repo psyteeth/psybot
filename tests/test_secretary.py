@@ -262,9 +262,16 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(len(ex.calibrations), 1)  # строка без точек выброшена
         self.assertEqual(ex.communications[0]["на_сайт"], "нет")
         self.assertIsNone(ex.participant_row)  # участник уже есть — строку не даём
-        self.assertIn("Какой зуб: 43 или 33?", ex.questions)
-        self.assertTrue(any("нет ответа из А" in q for q in ex.questions))
-        self.assertTrue(any("уже есть в таблице" in q for q in ex.questions))
+        self.assertEqual(ex.questions, ["Какой зуб: 43 или 33?"])  # механических вопросов нет
+
+    def test_dictated_nicks_and_day_mark(self):
+        cal = [["дата", "ник_tg", "название"], ["ДД.ММ.ГГГГ", "чья", ""], ["26.11.2026", "@Glafira_G", "x"], ["25.11.2026", "@zoya", "y"]]
+        com = [["id", "дата", "ник_tg"], ["7", "26.11.2026", "@marfa"]]
+        self.assertEqual(S.dictated_nicks(date(2026, 11, 26), cal, com, []), {"glafira_g", "marfa"})
+        text = S.day_list_text(date(2026, 11, 26), [S.DayItem("Глафира", "10:00", status="dictated")])
+        self.assertIn("✅ Глафира 10:00 — надиктовано", text)
+        story = S.story_text("Зоя", "ж", [], 0, ["один", "два", "три"])
+        self.assertEqual(story.count("❓"), 2)
 
     def test_foreign_handle_flagged(self):
         r, q = S.finalize_calibration({"точка_А": "как @other_girl сказала"}, date(2026, 11, 26), "@me", "созвон")
@@ -504,7 +511,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertTrue(any(t.startswith("Кто это: «Дуся Х»") for t in texts), "неоднозначное — вопрос с кнопками")
         q_irina = next(m for m in self.bot.sent if m.text.startswith("Фекла 08:30 — ничего нет"))
         self.assertIn("sec:nocall:", " ".join(buttons(q_irina)))
-        story = next(m for m in self.bot.sent if m.text.startswith("ПО ГЛАФИРЕ"))
+        story = next(m for m in self.bot.sent if "ПО ГЛАФИРЕ" in m.text)
         self.assertIn("🐲 МАМА Хватит лежать", story.text)
         self.assertIn("👧🦷 Не, не хочу", story.text)
         self.assertTrue(any(b.startswith("sec:sadd:") for b in buttons(story)))
@@ -542,6 +549,35 @@ class EndToEndTests(unittest.TestCase):
         self.run_async(SB.run_day(self.bot, self.DAY, None))
         self.assertEqual(len(self.llm_calls), 1)
 
+    def test_dictated_slot_is_not_parsed_or_asked(self):
+        # Антон уже надиктовал строку по Глафире за этот день — бот её не разбирает и не спрашивает
+        self.book.tabs[S.TAB_CALIBRATIONS].update(
+            range_name="A3", values=[S.row_values(S.CALIBRATION_COLUMNS, {"дата": "26.11.2026", "ник_tg": "@glafira_g", "название": "сам"})])
+        self.run_async(SB.run_day(self.bot, self.DAY, None))
+        texts = [m.text for m in self.bot.sent]
+        self.assertIn("✅ Глафира 08:00 — надиктовано", texts[0])
+        self.assertFalse(any("ПО ГЛАФИРЕ" in t for t in texts), "по надиктованному истории нет")
+        self.assertEqual(len(self.llm_calls), 0)
+        slot = next(s for s in sdb.slots_of_day(self.DAY.isoformat()) if s["name"] == "Глафира")
+        self.assertEqual(slot["status"], "dictated")
+        journal = self.book.tabs[S.TAB_JOURNAL].get_all_values()
+        self.assertEqual([r[7] for r in journal[1:] if r[2] == "@glafira_g"], ["надиктовано"])
+        # повторный прогон не дублирует журнал
+        self.run_async(SB.run_day(self.bot, self.DAY, None))
+        journal = self.book.tabs[S.TAB_JOURNAL].get_all_values()
+        self.assertEqual([r[7] for r in journal[1:] if r[2] == "@glafira_g"], ["надиктовано"])
+
+    def test_close_dictated_drops_pending_drafts_and_questions(self):
+        self.run_async(SB.run_day(self.bot, self.DAY, None))
+        slot = next(s for s in sdb.slots_of_day(self.DAY.isoformat()) if s["name"] == "Глафира")
+        sdb.replace_questions(slot["id"], ["вопрос"])
+        self.assertTrue(sdb.drafts_of_slot(slot["id"]))
+        self.assertEqual(sdb.close_dictated(self.DAY.isoformat(), "GLAFIRA_G"), [slot["id"]])
+        self.assertEqual(sdb.get_slot(slot["id"])["status"], "dictated")
+        self.assertFalse(sdb.drafts_of_slot(slot["id"]))
+        self.assertFalse(sdb.questions_of_slot(slot["id"], open_only=True))
+        self.assertEqual(sdb.close_dictated(self.DAY.isoformat(), "@glafira_g"), [], "уже закрыт")
+
     def test_ready_block_reply_closes_participant_without_claude(self):
         self.run_async(SB.run_day(self.bot, self.DAY, None))
         calls_before = len(self.llm_calls)
@@ -568,11 +604,11 @@ class EndToEndTests(unittest.TestCase):
 
     def test_story_buttons_and_reply_correction(self):
         self.run_async(SB.run_day(self.bot, self.DAY, None))
-        story = next(m for m in self.bot.sent if m.text.startswith("ПО ГЛАФИРЕ"))
+        story = next(m for m in self.bot.sent if "ПО ГЛАФИРЕ" in m.text)
         self.reply(story.message_id, "зуб 46, мама не злая, а грустная")
         self.assertEqual(len(self.llm_calls), 2)
         self.assertIn("зуб 46, мама не злая, а грустная", self.llm_calls[1])
-        again = [m for m in self.bot.sent if m.text.startswith("ПО ГЛАФИРЕ")]
+        again = [m for m in self.bot.sent if "ПО ГЛАФИРЕ" in m.text]
         self.assertEqual(len(again), 2, "после поправки история приходит заново")
         sid = int(next(b for b in buttons(again[-1]) if b.startswith("sec:sadd:")).split(":")[2])
         self.press(f"sec:sadd:{sid}")
