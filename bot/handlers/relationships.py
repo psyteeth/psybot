@@ -2,6 +2,7 @@ import html
 import logging
 import random
 import re
+import time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
@@ -17,6 +18,8 @@ from telegram.ext import (
 from bot import analytics, db, debounce, dialogue_matrix, hostility, limits, llm
 from bot.config import (
     ADMIN_USERNAME,
+    AUTHOR_CHAT_ID,
+    AUTHOR_USERNAME,
     AB_TESTING_ENABLED,
     ENABLE_PRIOR_EVENT_QUESTION,
     EXIT_INTENT_CONFIDENCE_THRESHOLD,
@@ -93,6 +96,28 @@ VAGUE_FEELING_RE = re.compile(
 VAGUE_FEELING_Q = "Если одним словом — это больше тревога, гнев, стыд, обида, печаль или вина?"
 C_BODY_Q = "Где и как это ощущается в теле — например, в челюсти, в зубах, в груди, в животе?"
 BELIEF_RETRY_TEXT = "Напиши, пожалуйста, просто число от 0 до 100."
+# 08.12, живой кейс (психолог в саду): вера 0%, «я так не думаю», «у меня нет такого убеждения» — а бот
+# прогнал все D1–D8. Решение автора: бот честно признаётся и отправляет к Антону в личку.
+NO_BELIEF_MAX = 10
+NO_BELIEF_RE = re.compile(
+    r"(нет|не имею)\s+(у меня\s+)?(такого|этого|подобного)\s+(убеждени|мнени|ожидани|требовани)"
+    r"|у меня\s+нет\s+(такого|этого)\s+(убеждени|мнени|ожидани|требовани)"
+    r"|я\s+так\s+не\s+(думаю|считаю)|я\s+в\s+это\s+не\s+верю|не\s+верю\s+в\s+это"
+    r"|я\s+(этого|такого)\s+не\s+(требую|жду|говорил|говорила)",
+    re.IGNORECASE,
+)
+NO_BELIEF_TEXT = (
+    "Слушай, честно: похоже, этого «должна/должен» у тебя на самом деле нет, а мой разбор держится "
+    "именно на нём. Я хз, что тут делать дальше.\n\n"
+    "Напиши напрямую Антону в личку — лучше голосовым, расскажи, что здесь происходит: "
+    '<a href="https://t.me/{username}">@{username}</a>'
+)
+# 08.12: на B человек описал, что другой делает («внушает, не отстаёт»), а не как должен был —
+# бот сам достроил «должна не поднимать тему», и весь разбор пошёл по чужому убеждению.
+B_WISH_RETRY_TEXT = "Понял, что происходит. А как, по-твоему, должно было быть вместо этого — что другой должен был сделать?"
+# 08.12: «и помочь ребенку» пришло через 3 с после следующего вопроса — это хвост прошлого ответа.
+TAIL_SECONDS = 12
+TAIL_RE = re.compile(r"^\s*(и|а ещё|а еще|ещё|еще|или|,|…|\.\.\.)(\s|$)", re.IGNORECASE)
 _BELIEF_SUBJECT = {
     "f": "она должна была", "m": "он должен был", "pl": "они должны были", "unknown": "этот человек должен был",
 }
@@ -1137,6 +1162,8 @@ async def _process_b_narrative(update: Update, context: ContextTypes.DEFAULT_TYP
         return ConversationHandler.END
 
     await _bump_messages(session_id)
+    if not context.user_data.get("rel_b_wish_asked"):
+        context.user_data["rel_b_described"] = text
     db.update_relationship_session(session_id, b_narrative_raw=text)
     context.user_data["rel_raw_narrative"] = text
 
@@ -1154,6 +1181,15 @@ async def _process_b_narrative(update: Update, context: ContextTypes.DEFAULT_TYP
     if other["gender"] in ("f", "m", "pl") and other["gender"] != row["other_person_gender"]:
         db.update_relationship_session(session_id, other_person_gender=other["gender"])
         row = db.get_relationship_session(session_id)
+    if not _is_tooth(row) and not context.user_data.get("rel_b_wish_asked") and not await llm.b_has_wish(text):
+        context.user_data["rel_b_wish_asked"] = True
+        await _send(update, context, session_id, "проверка_B", B_WISH_RETRY_TEXT, msg_type="уточнение")
+        return B_NARRATIVE
+    if context.user_data.pop("rel_b_wish_asked", None):
+        # ответ на «как должно было быть» — основной, описание поведения идёт контекстом
+        prev = context.user_data.get("rel_b_described", "")
+        text = f"{prev}. {text}" if prev else text
+    context.user_data.pop("rel_b_described", None)
     reformulated = await llm.reformulate_narrative(_event_text(row), text, other=_other(row))
     context.user_data["rel_pending_narrative"] = reformulated
     await _send(update, context, session_id, "B_confirm", reformulated)
@@ -1437,6 +1473,27 @@ async def _finish_tooth(
     return await _complete_flow(update, context, session_id)
 
 
+async def _no_belief_exit(update: Update, context: ContextTypes.DEFAULT_TYPE, session_id: int, reason: str) -> int:
+    """Убеждения «должен» у человека нет — разбор не на чем строить. Честно признаёмся и отправляем
+    к Антону; Антону — короткое уведомление, кто может написать."""
+    db.update_relationship_session(session_id, e_outcome="no_belief")
+    db.finish_relationship_session(session_id, exit_step="no_belief")
+    await _send_final(update, context, session_id, NO_BELIEF_TEXT.format(username=AUTHOR_USERNAME))
+    if AUTHOR_CHAT_ID:
+        row = db.get_relationship_session(session_id)
+        user = update.effective_user
+        who = f"@{user.username}" if user and user.username else f"id {user.id if user else '?'}"
+        note = (
+            f"🙋 К тебе может написать {who}: в разборе «{_other(row)}» убеждения «должен» нет ({reason}), "
+            f"бот отправил к тебе.\nB: {row['b_narrative_confirmed'] or row['b_narrative_raw'] or '—'}"
+        )
+        try:
+            await context.bot.send_message(chat_id=int(AUTHOR_CHAT_ID), text=note[:3900])
+        except Exception:  # noqa: BLE001
+            logger.exception("no_belief: не отправил уведомление автору")
+    return await _complete_flow(update, context, session_id)
+
+
 async def _process_belief(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str, *, after: bool) -> int:
     state = BELIEF_AFTER if after else BELIEF_BEFORE
     step = "E_belief_after" if after else "D_belief_before"
@@ -1453,6 +1510,8 @@ async def _process_belief(update: Update, context: ContextTypes.DEFAULT_TYPE, te
         await _send(update, context, session_id, "E_discomfort_after", DISCOMFORT_AFTER_Q)
         return E_DISCOMFORT_AFTER
     db.update_relationship_session(session_id, belief_before=value)
+    if value <= NO_BELIEF_MAX:
+        return await _no_belief_exit(update, context, session_id, f"вера {value}%")
     for key in ("rel_d_step", "rel_d_cur_q", "rel_d_prev_q", "rel_d_prev_step", "rel_d_reasked", "rel_d8_reasked"):
         context.user_data.pop(key, None)
     return await _ask_d(update, context, session_id, "1")
@@ -1688,6 +1747,9 @@ async def _maybe_meta_reask(
     # один раз на вопрос; дальше ответ принимаем как есть.
     if context.user_data.get("rel_meta_reasked") == question:
         return False
+    # 08.12: «А какие варианты есть?» модель иногда считала «задавай по одному» — это просьба о подсказке
+    if llm._HINT_SURE_RE.search(text.lower()):
+        return False
     meta = await llm.classify_meta_request(text, question)
     if meta == "none":
         return False
@@ -1751,6 +1813,7 @@ async def _ask_d(update: Update, context: ContextTypes.DEFAULT_TYPE, session_id:
     context.user_data["rel_d_index"] = 6 if step == "alt" else int(step[0])
     context.user_data.pop("rel_d_reasked", None)
     await _send(update, context, session_id, D_STEP_LOG[step], question)
+    context.user_data["rel_d_q_at"] = time.time()
     return D_QUESTION
 
 
@@ -1793,10 +1856,24 @@ async def _process_d_answer(
         await _close_after_hostility(update, context, session_id, "crisis")
         return ConversationHandler.END
 
+    if NO_BELIEF_RE.search(text) and not _is_tooth(db.get_relationship_session(session_id)):
+        _store_d_answer(session_id, step, text)
+        return await _no_belief_exit(update, context, session_id, f"на {D_STEP_LOG[step]}: «{text[:80]}»")
+
     count = await _bump_messages(session_id)
     current_q = context.user_data.get("rel_d_cur_q", "")
     previous_q = context.user_data.get("rel_d_prev_q", "")
     previous_step = context.user_data.get("rel_d_prev_step")
+
+    # хвост прошлого ответа, пришедший сразу после нового вопроса, — дописываем к прошлому шагу молча
+    asked_at = context.user_data.get("rel_d_q_at", 0)
+    if (
+        previous_step in D_STEP_FIELDS and time.time() - asked_at < TAIL_SECONDS
+        and TAIL_RE.match(text) and len(text) < 120
+    ):
+        _store_d_answer(session_id, previous_step, text, append=True)
+        context.user_data["rel_d_q_at"] = 0
+        return D_QUESTION
     reasked = context.user_data.get("rel_d_reasked", False)
 
     # после напоминания про исходный триггер следующий ответ на этом шаге принимаем как есть —

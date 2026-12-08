@@ -29,6 +29,7 @@ EXIT_LABELS = {
     "отказ_самообвинение": "бот закрыл: ответы про себя, а не про другого",
     "отказ_юлит": "бот закрыл: «юлит»",
     "отказ_не_сформулировал": "бот закрыл: не сформулировал(а)",
+    "no_belief": "убеждения «должен» нет → отправлен(а) к тебе",
 }
 OUTCOME_LABELS = {
     "insight": "есть сдвиг",
@@ -36,7 +37,7 @@ OUTCOME_LABELS = {
     "wants_change": "хочет иначе, но пока не знает как",
     "no_change": "без сдвига",
     "despair": "отчаяние — мягкий финал",
-    "bridge_to_person": "→ пошёл(шла) разбирать человека",
+    "bridge_to_person": "→ разбирает человека",
     "bridge_none": "не нашёл(ла), с кем так же",
     "bridge_later": "человека нашёл(ла), разбирать отложил(а)",
 }
@@ -60,6 +61,8 @@ REVIEW_SYSTEM = (
     "материал для лечения — вопрос к стоматологу»; строка лога обрезана на 2000 символов — обрыв на "
     "полуслове в длинной реплике бота не ошибка; «Да»/«Дв» с опечаткой — нормальный ответ; бот в "
     "«Концепции» опирается на работы исследователей (Эллис, Готтман и др.) — это материалы бота.\n"
+    "Сообщение человека, пришедшее через секунды после нового вопроса и продолжающее прошлый ответ "
+    "(«и помочь ребенку»), — хвост прошлого ответа, а не непонятый вопрос.\n"
     "Особенности человека, его грубость, уход из разбора — НЕ ошибки бота. Механический ход разбора по "
     "шагам — не ошибка. Сомневаешься — не пиши.\n"
     "Ответь СТРОГО валидным JSON без markdown: "
@@ -182,7 +185,7 @@ def _session_line(r, last_step: str) -> str:
         parts.append(OUTCOME_LABELS[r["e_outcome"]])
     if r["discomfort_before"] is not None and r["discomfort_after"] is not None:
         parts.append(f"дискомфорт {r['discomfort_before']}→{r['discomfort_after']}")
-    if r["belief_before"] is not None and r["belief_after"] is not None:
+    if r["belief_before"] is not None and r["belief_after"] is not None and (r["belief_before"] or r["belief_after"]):
         parts.append(f"вера в «должен» {r['belief_before']}→{r['belief_after']}%")
     if r["core_belief"]:
         parts.append(f"о себе: «{r['core_belief']}»")

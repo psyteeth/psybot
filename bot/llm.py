@@ -810,6 +810,26 @@ def _norm_q(text: str) -> str:
     return re.sub(r"[^\w]+", " ", text.lower()).strip()
 
 
+B_WISH_SYSTEM = (
+    "Человека спросили: «Как бы тебе хотелось, чтобы было иначе — что другой человек должен был сделать "
+    "по-другому?». Есть ли в ответе, КАК ДОЛЖНО было быть: желание, требование, как другой должен был "
+    "поступить («не кричать», «сказать один раз», «поддержать», «оставить тему», «чтобы считала "
+    "красивой»), хотя бы через отрицание текущего поведения («не лезть», «перестать внушать»)? "
+    "Если человек только описывает, что другой ДЕЛАЕТ или как ему от этого («она внушает, что с "
+    "ребёнком что-то не так, а она не отстаёт», «он всё время опаздывает») — это no. Ответь одним "
+    "словом: yes или no."
+)
+
+
+async def b_has_wish(text: str) -> bool:
+    """False — ответ на B только описывает поведение другого, без «как должно было быть»."""
+    try:
+        return "no" not in (await _ask(B_WISH_SYSTEM, text, MODEL_SONNET, max_tokens=5)).lower()
+    except Exception:  # noqa: BLE001
+        logger.exception("b_has_wish упал")
+        return True
+
+
 async def simplify_question(question: str) -> str:
     if question in SIMPLER_FIXED:
         return SIMPLER_FIXED[question]
@@ -826,7 +846,8 @@ async def simplify_question(question: str) -> str:
             )
         except Exception:  # noqa: BLE001
             logger.exception("simplify_question (повтор) упал")
-    return simpler
+    # 08.12: «Что ты чувствуешь, когда уверен…» — женщине; правило рода в промпте модель нарушает
+    return await neutralize_user_gender(simpler)
 
 
 # ---------------------------------------------------------------------------
@@ -2437,7 +2458,14 @@ SESSION_SUMMARY_SYSTEM = (
     "- Никаких вводных оценок от себя («случилось то, с чем сложно смириться», «непростая ситуация»). "
     "Начинай прямо с того, что произошло.\n"
     "- Не подавай ответы на оспаривания как открытия и сдвиги, если человек сам не сказал, что что-то "
-    "поменялось."
+    "поменялось.\n"
+    # 08.12, живой кейс (психолог в саду): резюме на два абзаца пересказало все 12 ответов по очереди
+    # и вписало «это помогает получить то, чего хочется», хотя дальше человек сказал «ничего не даёт».
+    "- ОДИН абзац, не больше 5 предложений. Не пересказывай ответы на каждый вопрос по очереди и не "
+    "пиши «в оспариваниях ты отмечаешь» — только главное.\n"
+    "- Если человек дальше в разговоре сказал противоположное своему раннему ответу — бери позднее, "
+    "раннее не пиши. Если он отрицает само «должен» («у меня нет такого убеждения») — так и скажи, "
+    "не пиши, будто убеждение есть."
     + GENDER_NEUTRAL_RULE
 )
 
@@ -2513,7 +2541,7 @@ async def generate_session_summary(
         system += TOOTH_SUMMARY_NOTE
         user_text = user_text.replace("Ответы на восемь оспариваний:", "Ответы на вопросы разбора:")
     try:
-        answer = await _ask_checked(system, user_text, MODEL_SONNET, max_tokens=700, max_questions=0)
+        answer = await _ask_checked(system, user_text, MODEL_SONNET, max_tokens=450, max_questions=0)
         return await neutralize_user_gender(_trim_incomplete_tail(answer))
     except Exception:  # noqa: BLE001
         logger.exception("generate_session_summary упал")

@@ -459,6 +459,68 @@ async def test_20_live_cases_0412():
           status == "hostile" and reply.startswith("Похоже, я спросил непонятно"), reply[:100])
 
 
+async def test_25_no_belief_0812():
+    """08.12, живой кейс: психолог в саду — вера 0%, «у меня нет такого убеждения», B без «как должно
+    было быть», хвост «и помочь ребенку», длинное резюме."""
+    import time as _t
+    from bot import llm
+    psy = dict(other_person="другое", other_person_label="психолог ребёнка в саду", other_person_gender="f",
+               a_event="Она говорит, что ребенок слабый по знаниям, что он какой-то не такой")
+    SENT.clear()
+    sid = new_rel_session(**psy)
+    ctx = fake_context({"rel_session_id": sid})
+    s = await rel._process_belief(fake_update(), ctx, "0", after=False)
+    row = db.get_relationship_session(sid)
+    last = SENT[-1]["text"] if SENT else ""
+    check("25. Вера 0% → бот честно признаётся и даёт ссылку на Антона, без D1",
+          s == rel.ConversationHandler.END and row["exit_step"] == "no_belief" and "t.me/happinessguy" in last
+          and "хз" in last, last[:120])
+
+    SENT.clear()
+    sid = new_rel_session(**psy, belief_before=50)
+    ctx = fake_context({"rel_session_id": sid, "rel_d_step": "4b", "rel_d_cur_q": "Во что тебе обходится это убеждение?"})
+    s = await rel._process_d_answer(fake_update(), ctx, "У меня нет такого убеждения")
+    row = db.get_relationship_session(sid)
+    check("26. «У меня нет такого убеждения» на D4b → к Антону, не D5",
+          s == rel.ConversationHandler.END and row["exit_step"] == "no_belief", f"state={s}")
+
+    SENT.clear()
+    sid = new_rel_session(**psy, b_narrative_confirmed=None)
+    ctx = fake_context({"rel_session_id": sid})
+    s1 = await rel._process_b_narrative(fake_update(), ctx,
+        "Она внушает мне, что с моим ребенком что-то не так, но я так не считаю, а она не отстает от меня")
+    asked = SENT[-1]["text"] if SENT else ""
+    s2 = await rel._process_b_narrative(fake_update(), ctx, "Сказать один раз и не настаивать")
+    conf = SENT[-1]["text"] if SENT else ""
+    check("27. B без «как должно было быть» → «а как должно было быть?», сверка — словами человека",
+          s1 == rel.B_NARRATIVE and asked == rel.B_WISH_RETRY_TEXT and s2 == rel.B_CONFIRM and "один раз" in conf,
+          f"states={s1},{s2}; сверка={conf[:120]!r}")
+
+    SENT.clear()
+    sid = new_rel_session(**psy, belief_before=50, d_alternative="чтобы я обратила внимание на это")
+    ctx = fake_context({"rel_session_id": sid, "rel_d_step": "7a", "rel_d_prev_step": "alt",
+                        "rel_d_cur_q": "Всегда ли получается поступить так, как требуешь от неё?",
+                        "rel_d_q_at": _t.time()})
+    s = await rel._process_d_answer(fake_update(), ctx, "и помочь ребенку")
+    row = db.get_relationship_session(sid)
+    check("28. Хвост «и помочь ребенку» через секунды после вопроса → к прошлому ответу, без переспроса",
+          s == rel.D_QUESTION and not SENT and "помочь ребенку" in (row["d_alternative"] or ""),
+          f"alt={row['d_alternative']!r}; бот={[m['text'][:40] for m in SENT]}")
+
+    summary = await llm.generate_session_summary(
+        "Психолог в саду говорит, что ребёнок слабый по знаниям, «какой-то не такой»",
+        "психолог должна была сказать один раз и не настаивать", "неприятно, стараюсь прислушаться",
+        {"D1": "это её работа, мои чувства беречь не её забота", "D3b": "Помогает", "D4": "Ничего",
+         "D4b": "У меня нет такого убеждения", "D6": "была ситуация с подругой",
+         "D_alt": "чтобы я обратила внимание на это", "D7_себе": "Это правда сложно",
+         "D7_другу": "посоветовала бы найти другого специалиста", "D8": "второе мне ближе"},
+        other="Другой человек: психолог ребёнка в саду",
+    )
+    sentences = len([x for x in summary.replace("?", ".").replace("!", ".").split(".") if x.strip()])
+    check("29. Резюме: один абзац, ≤ 6 предложений, без «это помогает получить»",
+          "\n\n" not in summary.strip() and sentences <= 6 and "помогает получить" not in summary, summary[:200])
+
+
 def test_3_one_question():
     bad = [m for m in SENT_ALL if m["text"].count("?") > 1]
     check("3. Ни одно сообщение бота не содержит больше одного «?»", not bad,
@@ -474,7 +536,7 @@ async def main():
         test_6_b_no_additions, test_7_single_final, test_8_teeth_his, test_9_two_teeth, test_10_no_duplicates,
         test_11_dozhim_wife, test_12_abcde_additions, test_13_tooth_bridge,
         test_15_vague_feeling_and_despair, test_17_d8_self_answer,
-        test_18_author_question_and_concept_prefill, test_20_live_cases_0412,
+        test_18_author_question_and_concept_prefill, test_20_live_cases_0412, test_25_no_belief_0812,
     ]
     for t in tests:
         try:

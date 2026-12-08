@@ -38,6 +38,8 @@ DIAGNOSTICS_POST_URL = "https://t.me/psy_teeth_official/439"
 ROADMAP_URL = "https://psyteeth.github.io/hi/"
 TESTS_URL = "https://t.me/psy_teeth_official/701"
 ADMIN_USERNAME = "@psyteeth"
+# 08.12: личный Telegram Антона — «не знаю, что тут делать, напиши Антону голосовым».
+AUTHOR_USERNAME = os.environ.get("AUTHOR_USERNAME", "happinessguy").lstrip("@")
 CONCEPT_CHAT_USERNAME = "@psy_teeth"
 
 # --- Доступ по чатам: тариф определяется членством в Telegram-чатах, лимиты помесячные ---
