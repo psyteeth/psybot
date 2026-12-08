@@ -10,7 +10,9 @@ from telegram.ext import (
     filters,
 )
 
-from bot import author_questions, daily_report, db, efir_link, secretary_bot
+from telegram.request import HTTPXRequest
+
+from bot import author_questions, daily_report, db, efir_link, secretary_bot, sent_log
 from bot.config import (
     ADMIN_CHAT_ID,
     DAILY_REPORT_HOUR_UTC,
@@ -41,7 +43,15 @@ def build_application():
     # пользователей разом, не только у того, кто вызвал рестарт. PicklePersistence переживает
     # рестарт; debounce.py намеренно не кладёт в user_data ничего непикловского (см. его docstring).
     persistence = PicklePersistence(filepath=PERSISTENCE_PATH)
-    application = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).persistence(persistence).build()
+    # LoggingBot пишет всё, что уходит автору, в admin_sent (bot/sent_log.py). Запросы — как у
+    # ApplicationBuilder по умолчанию: общий пул на 256 соединений, отдельный для getUpdates.
+    sent_log.init()
+    bot = sent_log.LoggingBot(
+        token=TELEGRAM_BOT_TOKEN,
+        request=HTTPXRequest(connection_pool_size=256),
+        get_updates_request=HTTPXRequest(),
+    )
+    application = ApplicationBuilder().bot(bot).persistence(persistence).build()
 
     # Порядок важен: ветки должны идти до общих /start и текстового фолбэка,
     # чтобы их собственные fallback-обработчики (/cancel, /start, menu:back)
