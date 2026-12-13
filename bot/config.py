@@ -218,3 +218,8 @@ EFIR_LEAD_MIN = int(os.environ.get("EFIR_LEAD_MIN", "0"))
 EFIR_DELETE_BEFORE_END_MIN = int(os.environ.get("EFIR_DELETE_BEFORE_END_MIN", "1"))
 # Воскресный эфир идёт в чате «Психостоматология №1».
 EFIR_SUNDAY_CHAT_ID = os.environ.get("EFIR_SUNDAY_CHAT_ID", "").strip() or PSYTEETH_CHAT_ID
+
+
+# 13.12, решение автора: статистику «с нуля» — сводка считает только строки не раньше этой даты (UTC).
+# Старые строки в таблице остаются; перезапустить отсчёт — поменять дату в .env.
+STATS_SINCE = os.environ.get("STATS_SINCE", "2026-12-13").strip()
