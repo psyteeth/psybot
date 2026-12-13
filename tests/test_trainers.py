@@ -100,3 +100,21 @@ class PiecesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MissingEfirTests(unittest.TestCase):
+    """13.12: через час после эфира другого тренера без записи Zoom — вопрос автору."""
+
+    def tr(self, h, m, minutes):
+        return S.Transcript(file="Zoom", start_th=datetime(2026, 12, 4, h, m), duration_sec=minutes * 60, text="x")
+
+    def test_no_recording_hour_after_end(self):
+        # Гульназ 15:00–15:30 МСК = 19:00–19:30 Таиланд; через час — 20:30
+        miss = T.missing_efirs(SLOTS, [], "АНТОН", datetime(2026, 12, 4, 20, 31))
+        self.assertEqual([(t, a.hhmm, b.hhmm) for t, a, b in miss], [("ГУЛЬНАЗ", "15:00", "15:15")])
+
+    def test_too_early(self):
+        self.assertEqual(T.missing_efirs(SLOTS, [], "АНТОН", datetime(2026, 12, 4, 20, 20)), [])
+
+    def test_recording_found(self):
+        self.assertEqual(T.missing_efirs(SLOTS, [self.tr(19, 2, 25)], "АНТОН", datetime(2026, 12, 4, 21, 0)), [])

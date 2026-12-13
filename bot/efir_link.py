@@ -1,4 +1,7 @@
-"""Ссылка на созвон в чат «Исцеление отношений» на время эфиров Антона.
+"""Ссылка на созвон в чат «Исцеление отношений» на время эфиров Антона, Яны, Гульназ и Тани.
+
+13.12: автор попросил то же самое для эфиров Яны, Гульназ и Тани (тот же Zoom, тот же чат). Список
+тренеров — EFIR_TRAINERS в .env через запятую (по умолчанию АНТОН,ЯНА,ГУЛЬНАЗ,ТАНЯ).
 
 04.12, просьба автора: когда в таблице «Эфиры школы Исцеления» у Антона стоят эфиры, бот кидает в
 чат «🔴🟡🟢 Созвон - здесь 🔫» со ссылкой на постоянный Zoom, а после созвона удаляет. Следующий блок
@@ -20,6 +23,7 @@ import datetime as dt
 import html
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,12 +39,17 @@ from bot.config import (
     EFIR_SUNDAY_CHAT_ID,
     EFIR_DELETE_BEFORE_END_MIN,
     EFIR_LEAD_MIN,
-    EFIR_TRAINER,
     EFIR_ZOOM_URL,
     EFIRY_SPREADSHEET_ID,
 )
 
 logger = logging.getLogger(__name__)
+
+# Чьи эфиры получают ссылку. EFIR_TRAINER (старое, один тренер) тоже понимаем.
+EFIR_TRAINERS = tuple(t.strip().upper() for t in (
+    os.environ.get("EFIR_TRAINERS") or "АНТОН,ЯНА,ГУЛЬНАЗ,ТАНЯ").split(",") if t.strip())
+if os.environ.get("EFIR_TRAINER") and not os.environ.get("EFIR_TRAINERS"):
+    EFIR_TRAINERS = tuple(dict.fromkeys(EFIR_TRAINERS + (os.environ["EFIR_TRAINER"].strip().upper(),)))
 
 MSK = dt.timezone(dt.timedelta(hours=3))
 STATE_PATH = Path(__file__).resolve().parent.parent / "data" / "efir_link.json"
@@ -115,17 +124,21 @@ def block_end(booked: list[dt.time], day: dt.date) -> dt.datetime:
     return dt.datetime.combine(day, max(booked), tzinfo=MSK) + SLOT
 
 
-def windows(blocks: list[Block], day: dt.date, trainer: str, lead: dt.timedelta,
+def windows(blocks: list[Block], day: dt.date, trainer: str | tuple[str, ...], lead: dt.timedelta,
             before_end: dt.timedelta) -> list[tuple[dt.datetime, dt.datetime]]:
     """[(когда постить, когда удалить)] на день, aware MSK. Блок без записавшихся пропускается.
     Пост — в начало эфира, удаление — за before_end до его конца (8:00–8:45 → 8:00 и 8:59).
-    Перекрытия склеиваются."""
-    out: list[tuple[dt.datetime, dt.datetime]] = []
+    Перекрытия склеиваются (в том числе эфиры разных тренеров подряд: пост один).
+    trainer — один тренер или несколько."""
+    who = {trainer} if isinstance(trainer, str) else set(trainer)
+    spans = []
     for b in blocks:
-        if b.day != day or b.trainer != trainer or not b.names:
+        if b.day != day or b.trainer not in who or not b.names:
             continue
         first = dt.datetime.combine(day, min(b.times), tzinfo=MSK)
-        post, delete = first - lead, block_end(b.booked, day) - before_end
+        spans.append((first - lead, block_end(b.booked, day) - before_end))
+    out: list[tuple[dt.datetime, dt.datetime]] = []
+    for post, delete in sorted(spans):
         if out and post <= out[-1][1]:
             out[-1] = (out[-1][0], max(out[-1][1], delete))
         else:
@@ -165,7 +178,7 @@ def _save(state: dict) -> None:
 def _today_windows(now: dt.datetime) -> list[tuple[dt.datetime, dt.datetime]]:
     day = now.astimezone(MSK).date()
     lead, before_end = dt.timedelta(minutes=EFIR_LEAD_MIN), dt.timedelta(minutes=EFIR_DELETE_BEFORE_END_MIN)
-    return windows(_load_blocks(day), day, EFIR_TRAINER, lead, before_end)
+    return windows(_load_blocks(day), day, EFIR_TRAINERS, lead, before_end)
 
 
 async def tick(bot, now: dt.datetime | None = None) -> None:
@@ -222,7 +235,7 @@ async def efir_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.effective_message.reply_text(f"Не прочитал таблицу эфиров: {e}")
         return
     if not wins:
-        text = f"Сегодня (МСК {now.astimezone(MSK):%d.%m}) эфиров {EFIR_TRAINER.title()} в таблице нет — ссылку не шлю."
+        text = f"Сегодня (МСК {now.astimezone(MSK):%d.%m}) эфиров ({', '.join(t.title() for t in EFIR_TRAINERS)}) в таблице нет — ссылку не шлю."
     else:
         lines = [f"• {p.astimezone(MSK):%H:%M}–{d.astimezone(MSK):%H:%M} МСК → {chat_for(p)}" for p, d in wins]
         text = "Ссылка в чат сегодня (пост → удаление):\n" + "\n".join(lines)
@@ -240,4 +253,4 @@ def register(application) -> None:
         admin = filters.Chat(chat_id=int(ADMIN_CHAT_ID)) & filters.ChatType.PRIVATE
         application.add_handler(CommandHandler("efir", efir_command, filters=admin), group=-6)
     application.job_queue.run_repeating(job, interval=60, first=30, name="efir_link")
-    logger.info("Ссылка на эфиры включена: тренер %s, чат %s", EFIR_TRAINER, EFIR_CHAT_ID)
+    logger.info("Ссылка на эфиры включена: тренеры %s, чат %s", ",".join(EFIR_TRAINERS), EFIR_CHAT_ID)

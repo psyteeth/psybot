@@ -46,6 +46,28 @@ def trainer_of(tr: S.Transcript, slots: list[S.Slot]) -> str:
     return max(score, key=lambda t: score[t]) if score else ""
 
 
+AFTER_EFIR = timedelta(hours=1)  # 13.12, автор: разбор и проверка — через час после конца эфира
+
+
+def missing_efirs(slots: list[S.Slot], trs: list[S.Transcript], own: str, now_th) -> list[tuple[str, S.Slot, S.Slot]]:
+    """Эфиры других тренеров (по сетке), которые кончились больше часа назад, а записи Zoom,
+    задевающей их слоты, нет. [(тренер, первый слот, последний слот)]."""
+    by: dict[str, list[S.Slot]] = {}
+    for s in slots:
+        if s.trainer and s.trainer != own.upper():
+            by.setdefault(s.trainer, []).append(s)
+    out = []
+    for trainer, ss in by.items():
+        ss = sorted(ss, key=lambda x: x.start_th)
+        start, end = ss[0].start_th, ss[-1].start_th + timedelta(minutes=S.SLOT_MINUTES)
+        if now_th < end + AFTER_EFIR:
+            continue
+        if any(t.start_th < end and t.end_th > start for t in trs):
+            continue
+        out.append((trainer, ss[0], ss[-1]))
+    return out
+
+
 def is_other_trainer(tr: S.Transcript, slots: list[S.Slot], own: str) -> bool:
     t = trainer_of(tr, slots)
     return bool(t) and t != own.upper()

@@ -1242,16 +1242,29 @@ async def diagnostics_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.exception("Секретарь: не смог завести диагностику из таблицы")
 
 
-async def trainers_day(day: dt.date) -> dict[str, int]:
+async def trainers_day(day: dt.date, bot=None) -> dict[str, int]:
     """Записи Zoom других тренеров за день → строки во вкладках «Тренер_<Имя>». Каждый кусок —
-    один раз (ключ в sec_diag_seen с приставкой trainer:). Возвращает тренер → сколько строк."""
+    один раз (ключ в sec_diag_seen с приставкой trainer:). Возвращает тренер → сколько строк.
+    С bot (13.12, автор): через час после эфира без записи Zoom — вопрос автору; после разбора —
+    короткий отчёт автору, кого разобрал (внести в карточки — по его слову)."""
     if not zoom.configured():
         return {}
     day_all = S.slots_for_day(await asyncio.to_thread(google.efiry, day), day)
-    trs = [t for t in await asyncio.to_thread(zoom.transcripts, day)
-           if T.is_other_trainer(t, day_all, SECRETARY_TRAINER)]
+    all_trs = await asyncio.to_thread(zoom.transcripts, day)
+    if bot is not None and ADMIN_CHAT_ID:
+        now_th = dt.datetime.now(S.TZ_TH).replace(tzinfo=None)
+        for trainer, first, last in T.missing_efirs(day_all, all_trs, SECRETARY_TRAINER, now_th):
+            key = f"trainer-miss:{day.isoformat()}:{trainer}:{first.hhmm}"
+            if sdb.diag_seen(key):
+                continue
+            end = (dt.datetime.combine(day, last.time_msk) + dt.timedelta(minutes=S.SLOT_MINUTES)).strftime("%H:%M")
+            await _send(bot, f"❓ Эфир {trainer.capitalize()} {S.fmt_date(day)} {first.hhmm}–{end} МСК стоит в таблице, "
+                             f"а записи Zoom пока нет. Эфир был? Если перенесли или не было — напиши.")
+            sdb.mark_diag([key])
+    trs = [t for t in all_trs if T.is_other_trainer(t, day_all, SECRETARY_TRAINER)]
     if not trs:
         return {}
+    who: dict[str, list[str]] = {}
     participants = S.parse_participants(await asyncio.to_thread(google.tab_values, S.TAB_PARTICIPANTS, 300))
     written: dict[str, int] = {}
     for tr in trs:
@@ -1269,14 +1282,21 @@ async def trainers_day(day: dt.date) -> dict[str, int]:
             except Exception:  # noqa: BLE001
                 logger.exception("Тренеры: не разобрал кусок записи (%s)", trainer)
                 continue
-            rows.append(T.row_for(piece, data, participant, tr))
+            row = T.row_for(piece, data, participant, tr)
+            rows.append(row)
             keys.append(key)
         if rows:
             await asyncio.to_thread(google.append_trainer_rows, trainer, rows)
             sdb.mark_diag(keys)
             written[trainer] = written.get(trainer, 0) + len(rows)
+            who.setdefault(trainer, []).extend(r.get("ник_tg") or r.get("участник") or "?" for r in rows)
     if written:
         logger.info("Тренеры %s: %s", day.isoformat(), written)
+        if bot is not None and ADMIN_CHAT_ID:
+            lines = [f"• {t.capitalize()}: {len(w)} — {', '.join(dict.fromkeys(w))} → вкладка «{T.tab_title(t)}»"
+                     for t, w in who.items()]
+            await _send(bot, f"📝 Разобрал созвоны тренеров за {S.fmt_date(day)}:\n" + "\n".join(lines)
+                             + "\n\nВнести в карточки и «Путь» — скажи секретарю.")
     return written
 
 
@@ -1286,7 +1306,7 @@ async def trainers_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     for day in (today - dt.timedelta(days=1), today):
         try:
             async with _lock:
-                await trainers_day(day)
+                await trainers_day(day, context.bot)
         except Exception:  # noqa: BLE001
             logger.exception("Тренеры: день %s не разобран", day.isoformat())
 
