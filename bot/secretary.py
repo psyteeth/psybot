@@ -389,6 +389,8 @@ def match_participant(efiry_name: str, participants: list[Participant]) -> Match
             hits = narrowed
     if not hits:  # «Янинка» → Янина, «Гульгназ» → Гульназ: -ка, падеж, одна опечатка
         hits = [p for p in participants if _tokens(p.name) and name_like(first, _tokens(p.name)[0])]
+    if not hits:  # 13.12: в сетке фамилия («Певучая») — сверяем со вторым и дальше словами колонки «имя»
+        hits = [p for p in participants if any(name_like(first, t) for t in _tokens(p.name)[1:])]
     if len(hits) == 1:
         return Match("ok", hits)
     if len(hits) > 1:

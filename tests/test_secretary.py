@@ -100,6 +100,12 @@ class MatchTests(unittest.TestCase):
         self.assertEqual([p.row for p in self.ps], [3, 4, 5, 6])
         self.assertNotIn("@nick", [p.nick for p in self.ps])
 
+    def test_surname_in_grid(self):
+        ps = self.ps + S.parse_participants([S.PARTICIPANT_COLUMNS, [""] * 18,
+                                             ["@anfisa_p", "Анфиса Певучая", "", "ж"] + [""] * 14])
+        self.assertEqual(S.match_participant("Певучая", ps).participant.nick, "@anfisa_p")
+        self.assertEqual(S.match_participant("Глафира", ps).participant.nick, "@glafira_g")
+
     def test_exact_and_diminutive(self):
         self.assertEqual(S.match_participant("Глафира", self.ps).participant.nick, "@glafira_g")
         self.assertEqual(S.match_participant("Марфа ❤️", self.ps).participant.nick, "@marfa_m")
