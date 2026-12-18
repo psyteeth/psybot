@@ -727,16 +727,22 @@ def _split_for_telegram(text: str, limit: int = TELEGRAM_CHUNK) -> list[str]:
     return parts
 
 
+# служебные слова запроса источников — по ним искать бессмысленно (совпадут с половиной таблицы)
+_SOURCES_STOP_STEMS = {"какие", "какой", "учены", "учёны", "стоят", "иссле", "источ", "автор", "научн", "обосн", "основ", "работ", "котор", "этого", "этому"}
+
+
 def _select_citations(topic: str, max_chars: int = 25000) -> str:
     """Строки таблицы с исследованиями, относящиеся к теме: по совпадению слов темы (основы слов),
     самые релевантные — первыми."""
-    stems = {w[:5] for w in re.findall(r"\w+", topic.lower()) if len(w) > 3}
+    stems = {w[:5] for w in re.findall(r"\w+", topic.lower()) if len(w) > 3} - _SOURCES_STOP_STEMS
     scored = []
-    for sheet, cell in concept_store.citation_lines():
+    # 18.12: все строки таблицы, не только с годом — автор без года (Гарднер/Чайлдресс) тоже источник;
+    # строки с годом/DOI — выше.
+    for sheet, cell, cited in concept_store.all_lines():
         low = f"{sheet} {cell}".lower()
         score = sum(1 for st in stems if st in low)
         if score:
-            scored.append((score, sheet, cell))
+            scored.append((score + (0.5 if cited else 0), sheet, cell[:1500]))
     scored.sort(key=lambda x: -x[0])
     out, total = [], 0
     for _score, sheet, cell in scored:

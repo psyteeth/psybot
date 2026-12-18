@@ -350,6 +350,17 @@ class ConceptStore:
                     out.append((title, cell.strip()))
         return out
 
+    def all_lines(self) -> list[tuple[str, str, bool]]:
+        """(лист, строка, есть ли в ней год/DOI) — все строки таблицы. 18.12: «Richard Gardner / Amy
+        Childress» без года не попадал в citation_lines, и на «какие учёные за отчуждением» бот его не видел."""
+        out = []
+        for title, text in self._sheets.items():
+            for line in text.split("\n"):
+                line = line.strip()
+                if line:
+                    out.append((title, line, bool(_CITATION_RE.search(line))))
+        return out
+
     def is_loaded(self) -> bool:
         return bool(self._sheets)
 
